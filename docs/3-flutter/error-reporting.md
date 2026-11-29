@@ -100,6 +100,30 @@ callback should normally ignore those expected answers rather than alerting on t
 - [Flutter core](flutter-core.md) — `DwFlutterConfig` and `DwAppRunner`.
 - [Alerts](../4-server/alerts.md) — the server's side of failures.
 
+## Four outcomes of one call — and who hears about it
+
+A call to the server ends in one of four ways, and each has one owner: the person, the
+operation, Studio, or Telegram. The same table is what the Studio's incident policy and the
+project's alert routes implement; the checks named in the last column keep it true.
+
+| Outcome | What the person sees | What the app keeps doing | What Studio records | When Telegram speaks |
+|---|---|---|---|---|
+| **A. Expected refusal.** The server answered a refusal the contract knows (`DwCallRefused`, `dw.notFound`, a signed-out call) with its own hint. | The refusal's text; what was typed stays for correcting. | The action ends as a refusal, the read shows its refused branch; nothing is retried. | Nothing: a refusal is an answer, not an incident. | Never. |
+| **B. No answer.** Transport failure, timeout, API or proxy unreachable (`DwTimeoutException`, `DwOperationOutcome.unanswered`); a proxy's 502/504 without an incident id belongs here too. | The operation's own waiting: a retry, a send queued for later, "reconnecting" while the live socket is down. | The client records the technical outcome; the operation decides the behaviour. API reachability is probed independently of the live socket, shared by concurrent failures and rate-limited. | Quiet: one availability group per operation (`waiting`, `recovered`, `unanswered`); a recovered wait closes the same group and is no defect. Never a server incident, never merged with one by text. | Only en masse: `STUDIO_INCIDENT_AVAILABILITY_THRESHOLD` availability occurrences in a 15-minute window make one digest (default 10). |
+| **C. Unexpected server failure.** `500` with an `incidentId` (`DwCallFailed`). | A generic failure text carrying the id to quote. | The client adds its context to the same incident: the report `dw.evidence.<incidentId>`. | The server incident with its stack, plus the linked client evidence in either arrival order: one card. | One first notification; repeats as one digest per window; a repeat on a fixed or newer build is a regression alert. |
+| **D. Unreadable answer.** The contract or a decoder failed on the reply (`DwProtocolException`, `DwOperationOutcome.contractFailure`). | A generic failure text. | The client reports a contract failure: operation, exception type, stack, app version — never the raw body. | A client defect group by operation, type and frame. | Once per group: defects alert on the first occurrence, then digest. |
+
+Not every `4xx` is outcome A: only a refusal the contract recognises is; an unknown status or
+malformed body is outcome D. Outcome B is never promoted to C — the client cannot invent a server
+exception, and the Studio groups availability by operation name, not by message text.
+
+The checks behind the rows: `packages/dartway_client/test/calls_test.dart` and
+`api_reachability_test.dart` (A, B, D on the client: refused is observed and never reported, a wait
+and its outcome share one id, concurrent failures share one probe); `packages/dartway_core_server/test/client_error_endpoint_test.dart`
+(the server accepts the report, old clients included); the Studio's `incidents_acceptance_test.dart`,
+`incidents_threshold_acceptance_test.dart` and `logic/incident_identity_test.dart` (linking in either
+order, the availability threshold boundary, stable grouping).
+
 ## Operation outcomes and connectivity
 
 `dw.client.operations` reports the typed outcome and duration of each one-shot
