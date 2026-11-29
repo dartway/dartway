@@ -89,6 +89,7 @@ final class DwClientErrorEndpoint {
       stackTrace: StackTrace.fromString(report.stackTrace),
       accountId: ctx.accountId,
       signature: _signature(
+        report.entries['operationId'],
         platform,
         report.errorType,
         report.stackTrace,
@@ -100,11 +101,28 @@ final class DwClientErrorEndpoint {
   }
 
   static String _signature(
+    String? traceId,
     String platform,
     String errorType,
     String stack,
     int? accountId,
   ) {
+    if (RegExp(
+      r'^dw\.unanswered\.[A-Za-z][A-Za-z0-9_]{0,80}$',
+    ).hasMatch(errorType)) {
+      return 'availability|$platform|$errorType';
+    }
+    if (RegExp(r'^dw\.evidence\.[0-9a-hjkmnp-tv-z]{12}$').hasMatch(errorType)) {
+      return 'client-evidence|${errorType.substring("dw.evidence.".length)}|$platform';
+    }
+    final state = RegExp(
+      r'^dw\.operation\.(waiting|recovered|unanswered|failed)\.([A-Za-z][A-Za-z0-9_]{0,80})$',
+    ).firstMatch(errorType);
+    if (state != null &&
+        traceId != null &&
+        RegExp(r'^[0-9a-f]{32}$').hasMatch(traceId)) {
+      return 'operation|$platform|${state[2]}|$traceId|${state[1]}';
+    }
     final normalizedType = dwNormalizeClientErrorLabel(errorType);
     return 'client|$platform|$normalizedType|${dwFirstAppFrame(stack)}'
         '|${accountId == null ? 'anon' : 'auth'}';

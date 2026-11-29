@@ -99,3 +99,21 @@ callback should normally ignore those expected answers rather than alerting on t
 - [Actions and refusal texts](actions-and-refusal-texts.md) — what an action shows before it reports.
 - [Flutter core](flutter-core.md) — `DwFlutterConfig` and `DwAppRunner`.
 - [Alerts](../4-server/alerts.md) — the server's side of failures.
+
+## Operation outcomes and connectivity
+
+`dw.client.operations` reports the typed outcome and duration of each one-shot
+request or command. An expected refusal stays in the action that can explain it.
+A failed server response carries its incident ID. A reply the app cannot decode
+is a client contract failure. An unanswered command has an unknown result.
+Use a business identifier to look up its result before repeating it.
+
+`dw.client.apiReachabilityStream` replays the last observation of the HTTP API.
+On transport failure the default transport probes GET /dw/health independently
+of the failed operation. Concurrent requests share a probe. A newer decoded API
+reply takes precedence. A custom transport can implement `DwHealthTransport`.
+The live connection status describes realtime subscriptions separately.
+
+Framework reports mark a transport wait and its terminal outcome with one random
+operation ID. A late push token is recovered once the server accepts its
+registration. Neither credentials nor the device token are part of these IDs.

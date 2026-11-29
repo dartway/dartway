@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Report correlated operation waits, recovery, and server incident evidence.
+
 ## 0.26.0
 
 - Advance in lockstep with the core family.

@@ -65,15 +65,33 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
     unawaited(
       _run(() async {
         if (report.error is DwRefusalException ||
-            report.error is DwNotAuthenticatedException) {
+            report.error is DwNotAuthenticatedException ||
+            report.error is DwSessionChangedException ||
+            report.error is DwClientStoppedException) {
           return;
         }
+        if (report.error case DwTimeoutException(diagnosticId: final id?)) {
+          if (id.isNotEmpty)
+            return; // the operation timeline carries the timeout
+        }
         final stack = _truncate('${report.stackTrace}', 16 << 10);
-        final errorType = _truncate(
-          '${report.error.runtimeType}',
-          DwClientErrorReport.maxErrorTypeBytes,
-        );
-        final signature = '$errorType|${dwFirstAppFrame(stack)}';
+        final error = report.error;
+        // The type survives JS minification and carries no payload or URL.
+        final errorType = switch (error) {
+          DwOperationSignal(:final operation, :final phase) =>
+            'dw.operation.${phase.name}.$operation',
+          DwTimeoutException(:final call) => 'dw.unanswered.$call',
+          DwFailedException(:final incidentId) => 'dw.evidence.$incidentId',
+          _ => _truncate(
+            '${error.runtimeType}',
+            DwClientErrorReport.maxErrorTypeBytes,
+          ),
+        };
+        final signature = error is DwOperationSignal
+            ? '$errorType|${error.id}'
+            : error is DwTimeoutException || error is DwFailedException
+            ? errorType
+            : '$errorType|${dwFirstAppFrame(stack)}';
         final now = DateTime.now().toUtc();
         _recent.removeWhere((_, value) => !now.isBefore(value.until));
         Map<String, Object?>? existing;
@@ -109,9 +127,14 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
                 .map((value) => _truncate(value, 128))
                 .toList(),
             'entries': {
+              if (error is DwOperationSignal) 'operationId': error.id,
               for (final entry
                   in report.context.entries.entries
-                      .where((entry) => entry.key != 'account')
+                      .where(
+                        (entry) =>
+                            entry.key != 'account' &&
+                            entry.key != 'operationId',
+                      )
                       .take(25))
                 _truncate(entry.key, 64): _truncate(entry.value, 512),
             },

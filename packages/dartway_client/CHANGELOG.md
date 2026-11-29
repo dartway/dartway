@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Observe API reachability and typed operation outcomes across retries.
+
 ## 0.26.0
 
 - Advance in lockstep with the core family.
