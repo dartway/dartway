@@ -142,7 +142,10 @@ class DwFlutterCore extends DwFlutterToolbox {
   /// releases the core.
   @override
   Future<void> dispose() async {
-    await _operationSignals?.cancel();
+    // A broadcast subscription detaches synchronously. Its completed future
+    // belongs to the listener's zone, which a widget harness may have closed.
+    unawaited(_operationSignals?.cancel());
+    _operationSignals = null;
     await _reporter?.stop();
     await client.stop();
     _providers.clear();
