@@ -53,7 +53,12 @@ final class DwNotAuthenticatedException implements Exception {
 /// stopped retrying and forgotten the idempotency key, so repeating the
 /// intent is a new command — which is why the timeout is generous by default.
 final class DwTimeoutException implements Exception {
-  const DwTimeoutException(this.call, this.timeout, {this.lastError});
+  const DwTimeoutException(
+    this.call,
+    this.timeout, {
+    this.lastError,
+    this.diagnosticId,
+  });
 
   /// The wire name of the call.
   final String call;
@@ -63,6 +68,7 @@ final class DwTimeoutException implements Exception {
   /// What the last failed attempt failed with — a socket error, a proxy's
   /// `503`; `null` when every attempt hung rather than failed.
   final Object? lastError;
+  final String? diagnosticId;
 
   @override
   bool operator ==(Object other) =>
@@ -240,4 +246,9 @@ final class DwUploadException implements Exception {
       '${status == null ? '' : ', HTTP $status'}'
       '${storageCode == null ? '' : ' $storageCode'}'
       '${lastError == null ? '' : '; last error: $lastError'})';
+}
+
+/// A command lost its answer and its original session ended before a retry.
+final class DwSessionChangedException implements Exception {
+  const DwSessionChangedException();
 }

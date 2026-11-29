@@ -2,6 +2,10 @@
 
 - Targets DartWay 0.25.
 
+## Unreleased
+
+- Trace a late token through actual server registration.
+
 ## 0.9.0
 
 - Targets DartWay 0.24

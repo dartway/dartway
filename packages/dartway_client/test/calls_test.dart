@@ -324,6 +324,47 @@ void main() {
       },
     );
 
+    test(
+      'a recovered request emits one correlated wait with its final outcome',
+      () async {
+        final h = Harness()..serveRooms();
+        await h.start();
+        final events = <DwOperationSignal>[];
+        final observed = <DwOperationObservation>[];
+        final a = h.client.operationSignals.listen(events.add);
+        final b = h.client.operations.listen(observed.add);
+        addTearDown(a.cancel);
+        addTearDown(b.cancel);
+        h.server.interceptPost = (_) {
+          h.server.interceptPost = null;
+          return const DwHttpReply(status: 504, body: '');
+        };
+        await h.client.fetch(const ListRooms());
+        await settle();
+        expect(events.map((s) => s.phase), [
+          DwOperationPhase.waiting,
+          DwOperationPhase.recovered,
+        ]);
+        expect(events[0].id, events[1].id);
+        expect(observed.single.outcome, DwOperationOutcome.completed);
+        expect(observed.single.operation, 'ListRooms');
+      },
+    );
+    test('a lost command cannot be retried under another account', () async {
+      final h = Harness();
+      await h.start();
+      final client = h.client;
+      h.server.interceptPost = (post) async {
+        h.server.interceptPost = null;
+        await client.signIn(bob);
+        return const DwHttpReply(status: 504, body: '');
+      };
+      await expectLater(
+        client.command(const DeleteRoom(1)),
+        throwsA(isA<DwSessionChangedException>()),
+      );
+      expect(h.server.callsOf<DeleteRoom>(), isEmpty);
+    });
     test("a gateway's 503 without a DartWay body is retried", () async {
       final h = Harness()..serveRooms();
       await h.start();

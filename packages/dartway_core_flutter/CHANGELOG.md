@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Report correlated operation waits, recovery, and server incident evidence.
+
 ## 0.26.0-dev.1
 
 - Nothing changed here; the family moves in lockstep with stable `readLink`

@@ -90,7 +90,7 @@ final class World {
 
 /// A transport whose named calls never answer — the iOS simulator, or a
 /// bundle id that differs from `GoogleService-Info.plist` (#294).
-final class SilentTransport extends DwPushTransportClient {
+base class SilentTransport extends DwPushTransportClient {
   SilentTransport(this.silent);
 
   final Set<String> silent;
@@ -127,6 +127,13 @@ final class SilentTransport extends DwPushTransportClient {
   @override
   Future<Map<Object?, Object?>?> takeInitialOpen() =>
       _call('takeInitialOpen', null);
+}
+
+final class LateTokenTransport extends SilentTransport {
+  LateTokenTransport() : super({});
+  final gate = Completer<String?>();
+  @override
+  Future<String?> token() => gate.future;
 }
 
 /// A transport whose `attach` completes only when the test releases it —
@@ -473,10 +480,48 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         expect(
           world.reports.map((r) => '${r.error}'),
-          contains(contains('$call did not answer')),
+          contains(
+            call == 'token'
+                ? contains('PushTokenRegistration: waiting')
+                : contains('$call did not answer'),
+          ),
         );
       });
     }
+
+    test(
+      'a late token is resolved only after its actual registration',
+      () async {
+        final transport = LateTokenTransport();
+        await world.start(
+          DwPush(
+            transports: [transport],
+            reportUnansweredAfter: const Duration(milliseconds: 10),
+          ),
+          session: alice,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final waiting = world.reports
+            .map((r) => r.error)
+            .whereType<DwOperationSignal>()
+            .single;
+        expect(waiting.phase, DwOperationPhase.waiting);
+        expect(world.registrations, isEmpty);
+        transport.gate.complete('fixture-device-secret');
+        await settle();
+        final records = world.reports
+            .map((r) => r.error)
+            .whereType<DwOperationSignal>()
+            .toList();
+        expect(world.registrations, hasLength(1));
+        expect(records.map((r) => r.id).toSet(), {waiting.id});
+        expect(records.map((r) => r.phase), [
+          DwOperationPhase.waiting,
+          DwOperationPhase.recovered,
+        ]);
+        expect(records.join(), isNot(contains('fixture-device-secret')));
+      },
+    );
 
     test('a silent takeInitialOpen does not hold up the token', () async {
       await world.start(

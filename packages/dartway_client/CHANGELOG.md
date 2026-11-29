@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Observe API reachability and typed operation outcomes across retries.
+
 ## 0.26.0-dev.1
 
 - Nothing changed here; the family moves in lockstep with stable `readLink`

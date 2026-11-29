@@ -52,6 +52,40 @@ enum DwConnectionStatus {
   incompatible,
 }
 
+/// Last observed reachability of the project's HTTP API.
+enum DwApiReachability { unknown, reachable, unreachable }
+
+/// The final outcome of a one-shot request or command, including local refusals.
+enum DwOperationOutcome {
+  completed,
+  refused,
+  unanswered,
+  serverFailure,
+  contractFailure,
+  cancelled,
+  clientFailure,
+}
+
+/// Safe to aggregate: the operation name is the wire name, never arguments.
+typedef DwOperationObservation = ({
+  String operation,
+  DwOperationOutcome outcome,
+  Duration elapsed,
+  String? incidentId,
+});
+
+/// A delayed operation and its terminal state share a random diagnostic ID.
+enum DwOperationPhase { waiting, recovered, unanswered, failed }
+
+final class DwOperationSignal {
+  const DwOperationSignal(this.operation, this.id, this.phase);
+  final String operation;
+  final String id;
+  final DwOperationPhase phase;
+  @override
+  String toString() => '$operation: ${phase.name} (operation $id)';
+}
+
 enum _Lifecycle { created, started, stopped }
 
 /// The state key of a watched request: whose it is, what it asks, and — for
@@ -221,6 +255,66 @@ final class DwAppClient {
   // --- live socket and retries (see live.dart, calls.dart) -------------------
 
   final _status = _Replay<DwConnectionStatus>(DwConnectionStatus.idle);
+  final _signals = StreamController<DwOperationSignal>.broadcast();
+  Stream<DwOperationSignal> get operationSignals => _signals.stream;
+
+  /// Use for one logical action, through its delayed and terminal states.
+  /// Independent of credentials, account IDs and command idempotency keys.
+  String newOperationId() => _newIdempotencyKey();
+
+  void recordOperation(DwOperationSignal signal) {
+    if (!_signals.isClosed && _signals.hasListener) _signals.add(signal);
+  }
+
+  final _observations = StreamController<DwOperationObservation>.broadcast();
+  Stream<DwOperationObservation> get operations => _observations.stream;
+
+  final _reachability = _Replay(DwApiReachability.unknown);
+  Future<void>? _probe;
+  final _probeClock = Stopwatch();
+  int _answerGeneration = 0;
+
+  DwApiReachability get apiReachability => _reachability.value;
+  Stream<DwApiReachability> get apiReachabilityStream => _reachability.stream;
+
+  /// Simultaneous deadlines share one independent API health check. A
+  /// successful call arriving during a probe supersedes its result.
+  Future<void> checkApiReachability() {
+    final transport = httpTransport;
+    if (_lifecycle == _Lifecycle.stopped || transport is! DwHealthTransport) {
+      return Future.value();
+    }
+    final pending = _probe;
+    if (pending != null) return pending;
+    if (_probeClock.isRunning &&
+        _probeClock.elapsed < const Duration(seconds: 5)) {
+      return Future.value();
+    }
+    _probeClock
+      ..reset()
+      ..start();
+    final generation = _answerGeneration;
+    return _probe =
+        () async {
+          bool healthy;
+          try {
+            healthy = await (transport as DwHealthTransport)
+                .probeHealth(_frameworkUrl(DwHttpContract.appHealthPath))
+                .timeout(const Duration(seconds: 3));
+          } catch (_) {
+            healthy = false;
+          }
+          if (generation == _answerGeneration &&
+              _lifecycle != _Lifecycle.stopped) {
+            _reachability.value = healthy
+                ? DwApiReachability.reachable
+                : DwApiReachability.unreachable;
+          }
+        }().whenComplete(() {
+          _probe = null;
+        });
+  }
+
   final _LiveState _liveState = _LiveState();
   final Map<String, _ChannelRecord> _channels = {};
 
@@ -282,6 +376,9 @@ final class DwAppClient {
     if (_ownsTransport) httpTransport.close();
     if (_ownsStorageTransport) storageTransport.close();
     _status.close();
+    _reachability.close();
+    unawaited(_observations.close());
+    unawaited(_signals.close());
     _account.close();
     _incompatibility.close();
   }

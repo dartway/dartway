@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Forward validated operation and server incident references from client diagnostics.
+
 ## 0.26.0-dev.1
 
 - Add day-stable `DwFileService.readLink` URLs with a 48-hour signature and

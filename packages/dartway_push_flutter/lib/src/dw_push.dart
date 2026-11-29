@@ -105,6 +105,9 @@ class DwPush extends DwFlutterPlugin {
   StreamSubscription<int?>? _accounts;
 
   String? _token;
+  Future<void>? _tokenFetch;
+  String? _delayedId;
+  String? _delayedToken;
   int? _accountId;
   (int, String)? _registered;
   bool _registering = false;
@@ -333,11 +336,49 @@ class DwPush extends DwFlutterPlugin {
     return null;
   }
 
-  Future<void> _fetchToken() async {
+  Future<void> _fetchToken() => _tokenFetch ??= _readToken().whenComplete(() {
+    _tokenFetch = null;
+  });
+
+  void _recordToken(DwOperationPhase phase) {
+    final id = _delayedId;
+    if (id == null || _disposed) return;
+    _core.client.recordOperation(
+      DwOperationSignal('PushTokenRegistration', id, phase),
+    );
+    if (phase != DwOperationPhase.waiting) {
+      _delayedId = null;
+      _delayedToken = null;
+    }
+  }
+
+  Future<void> _readToken() async {
     final transport = _transport;
     if (transport == null) return;
-    final token = await _answer('token', transport.token);
-    if (token != null && token.isNotEmpty) _onToken(token);
+    final watch = Timer(reportUnansweredAfter, () {
+      if (_disposed || _delayedId != null) return;
+      _delayedId = _core.client.newOperationId();
+      _recordToken(DwOperationPhase.waiting);
+    });
+    try {
+      final token = await transport.token();
+      if (_disposed) return;
+      if (token == null || token.isEmpty) {
+        _recordToken(DwOperationPhase.unanswered);
+        return;
+      }
+      if (_delayedId != null) _delayedToken = token;
+      if (_accountId != null && _registered == (_accountId, token)) {
+        _recordToken(DwOperationPhase.recovered);
+      }
+      _onToken(token);
+      await _sync();
+    } catch (_) {
+      _recordToken(DwOperationPhase.failed);
+      rethrow;
+    } finally {
+      watch.cancel();
+    }
   }
 
   void _onToken(String token) {
@@ -369,17 +410,22 @@ class DwPush extends DwFlutterPlugin {
         case DwCallOk():
           // The pair the call was made for, whatever changed meanwhile.
           _registered = (accountId, token);
+          if (_delayedToken == token && _accountId == accountId) {
+            _recordToken(DwOperationPhase.recovered);
+          }
         case DwNotAuthenticated():
           break; // Signed out meanwhile; the next sign-in registers.
         case DwCallRefused(:final refusal):
+          if (_delayedToken == token) _recordToken(DwOperationPhase.failed);
           _core.handleError(
-            StateError('The push token was refused: ${refusal.code}'),
+            DwRefusalException(refusal),
             StackTrace.current,
             source: DwErrorSource.client,
           );
-        case DwCallFailed():
+        case DwCallFailed(:final incidentId):
+          if (_delayedToken == token) _recordToken(DwOperationPhase.failed);
           _core.handleError(
-            StateError('Registering the push token failed: $result'),
+            DwFailedException(incidentId, call: 'DwRegisterPushToken'),
             StackTrace.current,
             source: DwErrorSource.client,
           );
