@@ -116,4 +116,7 @@ The live connection status describes realtime subscriptions separately.
 
 Framework reports mark a transport wait and its terminal outcome with one random
 operation ID. A late push token is recovered once the server accepts its
-registration. Neither credentials nor the device token are part of these IDs.
+registration; a registration whose answer was lost is retried with a growing pause
+(`DwPush.registrationRetryDelays`) and at once when the API is reachable again, and
+the same attempt closes as recovered — or as failed once the retries are spent.
+Neither credentials nor the device token are part of these IDs.

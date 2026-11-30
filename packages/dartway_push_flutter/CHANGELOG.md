@@ -5,6 +5,10 @@
 ## Unreleased
 
 - Trace a late token through actual server registration.
+- Retry a registration whose answer was lost: bounded growing pauses
+  (`registrationRetryDelays`), at once when the API is reachable again; the
+  attempt closes as recovered or, once the retries are spent, as failed, and a
+  sign-out, account or token change, pause or disposal abandons it.
 
 ## 0.9.0
 
