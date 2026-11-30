@@ -146,3 +146,6 @@ registration; a registration whose answer was lost is retried with a growing pau
 (`DwPush.registrationRetryDelays`) and at once when the API is reachable again, and
 the same attempt closes as recovered — or as failed once the retries are spent.
 Neither credentials nor the device token are part of these IDs.
+
+When the platform replaces a token awaiting registration, its old attempt ends as
+`unanswered`. The replacement has its own operation ID and registration outcome.

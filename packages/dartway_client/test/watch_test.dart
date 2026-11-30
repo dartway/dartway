@@ -93,7 +93,10 @@ void main() {
         watch.state,
         const DwRequestFailed<List<RoomView>>(dwClientIncidentId),
       );
-      expect(h.takeReported<DwProtocolException>(), hasLength(1));
+      expect(
+        h.takeReported<DwProtocolException>().single.toString(),
+        contains('HTTP 200'),
+      );
     });
 
     test('with no answer for callTimeout and no data it is unreachable, and '
