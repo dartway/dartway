@@ -125,9 +125,24 @@ final class DwProtocolException implements Exception {
   final String message;
   final Object? cause;
 
+  /// The cause by type and position only: its own text may quote the body it
+  /// failed to read, and a report carries this string, never the body.
   @override
-  String toString() =>
-      'DwProtocolException: $message${cause == null ? '' : ' ($cause)'}';
+  String toString() {
+    final described = cause;
+    if (described == null) return 'DwProtocolException: $message';
+    return 'DwProtocolException: $message (${describeCause(described)})';
+  }
+
+  static String describeCause(Object cause) {
+    if (cause is FormatException) {
+      final offset = cause.offset;
+      return offset == null
+          ? 'FormatException'
+          : 'FormatException at offset $offset';
+    }
+    return cause.runtimeType.toString();
+  }
 }
 
 /// The server closed the live socket because of what this client sent — a

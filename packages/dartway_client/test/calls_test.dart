@@ -496,16 +496,55 @@ void main() {
       },
     );
 
-    test('a result that does not decode is a DwProtocolException', () async {
+    test('an unreadable answer names the call, status and parse position, '
+        'never the body', () async {
       final h = Harness();
-      h.server.interceptPost = (post) => DwHttpReply(
+      h.server.interceptPost = (post) => const DwHttpReply(
         status: 200,
-        body: jsonEncode(const DwApiResponse.ok({'id': 'x'}).toJson()),
+        body: '<html>MARKER-SECRET-BODY</html>',
       );
       await h.start();
       await expectLater(
         h.client.fetch(const GetRoom(1)),
-        throwsA(isA<DwProtocolException>()),
+        throwsA(
+          isA<DwProtocolException>().having(
+            (e) => e.toString(),
+            'toString()',
+            allOf(
+              contains('GetRoom'),
+              contains('HTTP 200'),
+              contains('FormatException'),
+              contains('offset'),
+              isNot(contains('MARKER-SECRET-BODY')),
+            ),
+          ),
+        ),
+      );
+    });
+
+    test('a result that does not decode names the call and the cause type, '
+        'never the value', () async {
+      final h = Harness();
+      h.server.interceptPost = (post) => DwHttpReply(
+        status: 200,
+        body: jsonEncode(
+          const DwApiResponse.ok({'id': 'MARKER-SECRET-VALUE'}).toJson(),
+        ),
+      );
+      await h.start();
+      await expectLater(
+        h.client.fetch(const GetRoom(1)),
+        throwsA(
+          isA<DwProtocolException>().having(
+            (e) => e.toString(),
+            'toString()',
+            allOf(
+              contains('Cannot decode the result of GetRoom'),
+              contains('TypeError'),
+              isNot(contains('MARKER-SECRET-VALUE')),
+            ),
+          ),
+        ),
       );
     });
   });

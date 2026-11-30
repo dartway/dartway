@@ -114,7 +114,9 @@ project's alert routes implement; the checks named in the last column keep it tr
 | **D. Unreadable answer.** The contract or a decoder failed on the reply (`DwProtocolException`, `DwOperationOutcome.contractFailure`). | A generic failure text. | The client reports a contract failure: operation, exception type, stack, app version — never the raw body. | A client defect group by operation, type and frame. | Once per group: defects alert on the first occurrence, then digest. |
 
 Not every `4xx` is outcome A: only a refusal the contract recognises is; an unknown status or
-malformed body is outcome D. Outcome B is never promoted to C — the client cannot invent a server
+malformed body is outcome D. A protocol failure's report names the call, the HTTP status, the cause
+type and the parse position, and never quotes the answer it failed to read — neither in the persisted
+queue nor on the wire. Outcome B is never promoted to C — the client cannot invent a server
 exception, and the Studio groups availability by operation name, not by message text.
 
 The checks behind the rows: `packages/dartway_client/test/calls_test.dart` and
