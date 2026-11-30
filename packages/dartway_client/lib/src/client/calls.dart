@@ -50,9 +50,17 @@ sealed class _CallOutcome {
 
 /// The server answered; its updates have been applied.
 final class _Answered extends _CallOutcome {
-  const _Answered(this.response);
+  const _Answered(this.response, {this.httpStatus});
 
   final DwApiResponse response;
+  final int? httpStatus;
+
+  DwProtocolException decodeFailure(String callName, Object cause) =>
+      DwProtocolException(
+        'Cannot decode the result of $callName'
+        '${httpStatus == null ? '' : ' (HTTP $httpStatus)'}',
+        cause,
+      );
 }
 
 /// Something answered that is not a DartWay response.
@@ -202,9 +210,9 @@ extension on DwAppClient {
               );
             case _Unreadable(:final exception, :final stackTrace):
               Error.throwWithStackTrace(exception, stackTrace);
-            case _Answered(:final response):
+            case final _Answered answer:
               try {
-                return response.toResult(dto, protocol);
+                return answer.response.toResult(dto, protocol);
               } catch (error) {
                 if (DwAppClient._outdatedBy(error)) {
                   _becomeOutdated();
@@ -215,10 +223,7 @@ extension on DwAppClient {
                 // Generated codecs cast and throw TypeError; the envelope
                 // throws FormatException. Either way the server sent what
                 // this build cannot read.
-                throw DwProtocolException(
-                  'Cannot decode the result of ${call.wireName}',
-                  error,
-                );
+                throw answer.decodeFailure(call.wireName, error);
               }
           }
         }()
@@ -323,7 +328,7 @@ extension on DwAppClient {
             signal(DwOperationPhase.recovered);
             _absorb(call, response);
             onSuccessfulCall?.call();
-            return _Answered(response);
+            return _Answered(response, httpStatus: reply.status);
           case final DwProtocolException exception:
             signal(DwOperationPhase.failed);
             return _Unreadable(exception, StackTrace.current);

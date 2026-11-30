@@ -8,7 +8,8 @@
 - Retry a registration whose answer was lost: bounded growing pauses
   (`registrationRetryDelays`), at once when the API is reachable again; the
   attempt closes as recovered or, once the retries are spent, as failed, and a
-  sign-out, account or token change, pause or disposal abandons it.
+  sign-out, account change, pause or disposal abandons it. A token refresh ends
+  the superseded wait as unanswered and tracks the replacement separately.
 
 ## 0.9.0
 

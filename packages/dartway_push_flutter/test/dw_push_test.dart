@@ -133,6 +133,13 @@ base class SilentTransport extends DwPushTransportClient {
 final class LateTokenTransport extends SilentTransport {
   LateTokenTransport() : super({});
   final gate = Completer<String?>();
+  late DwPushTransportEvents events;
+
+  @override
+  Future<void> attach(DwPushTransportEvents events) async {
+    this.events = events;
+  }
+
   @override
   Future<String?> token() => gate.future;
 }
@@ -439,6 +446,52 @@ void main() {
           reason: 'a lost answer is no incident of its own',
         );
       });
+
+      test(
+        'a replacement token closes the old wait and has its own outcome',
+        () async {
+          final transport = LateTokenTransport();
+          final push = DwPush(
+            transports: [transport],
+            reportUnansweredAfter: const Duration(milliseconds: 10),
+            registrationRetryDelays: const [Duration(seconds: 30)],
+          );
+          await world.start(push, session: alice, clientOptions: quick);
+          await waitFor(() => pushPhases(world).isNotEmpty);
+          final first = pushPhases(world).single.split(' ').last;
+          world.server.reachable = false;
+          transport.gate.complete('original-token');
+          await waitFor(
+            () => world.reports.any(
+              (r) =>
+                  r.error is DwOperationSignal &&
+                  (r.error as DwOperationSignal).phase ==
+                      DwOperationPhase.unanswered,
+            ),
+          );
+          world.server.reachable = true;
+          transport.events.onToken('replacement-token');
+          await waitFor(() => world.registrations.isNotEmpty);
+          final phases = pushPhases(world);
+          expect(phases.map((p) => p.split(' ').first), [
+            'waiting',
+            'unanswered',
+            'waiting',
+            'recovered',
+          ]);
+          final second = phases.last.split(' ').last;
+          expect(second, isNot(first));
+          expect(phases, [
+            'waiting $first',
+            'unanswered $first',
+            'waiting $second',
+            'recovered $second',
+          ]);
+          expect(world.registrations.map((r) => r.$2.token), [
+            'replacement-token',
+          ]);
+        },
+      );
 
       test('closes the attempt as failed once the retries are spent', () async {
         final transport = LateTokenTransport();

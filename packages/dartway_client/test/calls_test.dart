@@ -540,6 +540,7 @@ void main() {
             'toString()',
             allOf(
               contains('Cannot decode the result of GetRoom'),
+              contains('HTTP 200'),
               contains('TypeError'),
               isNot(contains('MARKER-SECRET-VALUE')),
             ),

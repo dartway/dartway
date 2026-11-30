@@ -285,8 +285,8 @@ sealed class _Entry implements _ChannelMember {
                   appendFailed(target, exception);
                 }
               });
-            case _Answered(:final response):
-              onResponse(target, response);
+            case final _Answered answer:
+              onResponse(target, answer);
           }
         });
   }
@@ -373,11 +373,13 @@ sealed class _Entry implements _ChannelMember {
   }
 
   /// Reports a DTO that does not decode and ends [target] with the failure.
-  void undecodable(_Op target, Object error, StackTrace stackTrace) {
-    final exception = DwProtocolException(
-      'Cannot decode the result of ${request.dwTypeName}',
-      error,
-    );
+  void undecodable(
+    _Op target,
+    _Answered answer,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    final exception = answer.decodeFailure(request.dwTypeName, error);
     client._report(exception, stackTrace);
     // A value newer than this build made the client out of date: the entry
     // settles on that, as every entry does, not on a failure of its own.
@@ -471,7 +473,7 @@ sealed class _Entry implements _ChannelMember {
   /// For an append, `null` means there is nothing to load.
   ({DwPageQuery? query})? queryFor(_Op target);
 
-  void onResponse(_Op target, DwApiResponse response);
+  void onResponse(_Op target, _Answered answer);
 
   void markReloading();
   void markAppending(_Op target) {}
