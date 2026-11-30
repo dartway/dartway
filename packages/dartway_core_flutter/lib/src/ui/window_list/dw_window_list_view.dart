@@ -102,6 +102,7 @@ class DwWindowListView<T extends DwDataObject> extends ConsumerStatefulWidget {
     this.visibleItemsDebounce = const Duration(milliseconds: 300),
     this.loadTriggerExtent = 1.5,
     this.newestTolerance = 24,
+    this.followNewestItem,
     this.highlightDuration = const Duration(milliseconds: 1600),
     this.scrollDuration = const Duration(milliseconds: 280),
     this.scrollCacheExtent,
@@ -171,6 +172,11 @@ class DwWindowListView<T extends DwDataObject> extends ConsumerStatefulWidget {
   /// How close to the end, in logical pixels, still counts as at the newest
   /// item.
   final double newestTolerance;
+
+  /// Follow a newly appended item at the end only if this accepts it. When
+  /// set, an existing item can grow below the viewport without moving it.
+  /// By default the list also follows changes to the height of its items.
+  final bool Function(T item)? followNewestItem;
 
   final Duration highlightDuration;
 
@@ -246,6 +252,7 @@ class _DwWindowListViewState<T extends DwDataObject>
 
   DwWindowPosition<Object, Object>? _newestSeen;
   bool _hasNewerAtLastFrame = true;
+  Object? _newestIdAtLastFrame;
   bool _computeScheduled = false;
 
   Object? _highlightedId;
@@ -270,7 +277,15 @@ class _DwWindowListViewState<T extends DwDataObject>
   // ---------------------------------------------------------------- gate --
 
   @override
-  bool get followsNewest => !_hasNewerAtLastFrame && _opening == null;
+  bool get followsNewest {
+    if (_hasNewerAtLastFrame || _opening != null) return false;
+    final follow = widget.followNewestItem;
+    if (follow == null) return true;
+    final newest = _data?.items.firstOrNull;
+    return newest != null &&
+        newest.id != _newestIdAtLastFrame &&
+        follow(newest);
+  }
 
   @override
   bool get clampsEnd {
@@ -364,7 +379,8 @@ class _DwWindowListViewState<T extends DwDataObject>
       final newest = data.items.firstOrNull;
       _split = (
         position: newest == null ? null : widget.request.positionOf(newest),
-        includes: true,
+        // With selective following, the newest row must grow downwards.
+        includes: widget.followNewestItem == null,
       );
       _openAtEnd = true;
     } else {
@@ -620,6 +636,7 @@ class _DwWindowListViewState<T extends DwDataObject>
     final controller = _controller;
     final listBox = _listKey.currentContext?.findRenderObject();
     _hasNewerAtLastFrame = data?.hasNewer ?? true;
+    _newestIdAtLastFrame = data?.items.firstOrNull?.id;
     if (data == null ||
         controller == null ||
         !controller.hasClients ||

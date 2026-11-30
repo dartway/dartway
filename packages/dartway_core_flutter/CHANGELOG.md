@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `DwWindowListView.followNewestItem` lets a list follow selected new items
+  while keeping the viewport still as an existing item grows.
+
 - A protocol failure reaches the report without the answer body: the
   exception's text carries the call, status, cause type and offset only.
 - Report correlated operation waits, recovery, and server incident evidence.
