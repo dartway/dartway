@@ -50,6 +50,15 @@ import 'dw_push_transport_client.dart';
 /// Everything it needs comes from the core it is initialized with; it never
 /// reads the app's `dw`, which does not exist yet while its constructor runs
 /// (#54).
+const defaultRegistrationRetryDelays = [
+  Duration(seconds: 2),
+  Duration(seconds: 4),
+  Duration(seconds: 8),
+  Duration(seconds: 16),
+  Duration(seconds: 32),
+  Duration(seconds: 60),
+];
+
 class DwPush extends DwFlutterPlugin {
   DwPush({
     required List<DwPushTransportClient> transports,
@@ -57,7 +66,14 @@ class DwPush extends DwFlutterPlugin {
     this.isEnabled,
     this.reportUnansweredAfter = const Duration(seconds: 10),
     this.permissionDeadline = const Duration(seconds: 10),
+    this.registrationRetryDelays = defaultRegistrationRetryDelays,
   }) : transports = List.unmodifiable(transports);
+
+  /// How long the plugin waits before each retry of a registration whose
+  /// answer was lost (a timeout): bounded, growing, and ended by the API
+  /// coming back, a new token, a sign-in or a pause. After the last delay the
+  /// attempt is closed as failed.
+  final List<Duration> registrationRetryDelays;
 
   /// The transports this app ships, most preferred first: the first that
   /// supports the platform and is available on the device is used.
@@ -111,6 +127,9 @@ class DwPush extends DwFlutterPlugin {
   int? _accountId;
   (int, String)? _registered;
   bool _registering = false;
+  StreamSubscription<DwApiReachability>? _reachability;
+  Timer? _registrationRetry;
+  int _registrationRetries = 0;
 
   final List<DwPushOpened> _pendingOpens = [];
   late final StreamController<DwPushOpened> _opened =
@@ -156,7 +175,18 @@ class DwPush extends DwFlutterPlugin {
       // A sign-out revokes the key the registration was bound to: the next
       // sign-in, even as the same account, registers under its new key.
       if (accountId == null) _registered = null;
+      if (accountId != _accountId) _cancelRegistrationRetry();
       _accountId = accountId;
+      unawaited(_sync());
+    });
+    // The API came back: the registration whose answer was lost goes out now
+    // instead of waiting for its next backoff slot.
+    _reachability = core.client.apiReachabilityStream.listen((reachability) {
+      if (reachability != DwApiReachability.reachable) return;
+      final retry = _registrationRetry;
+      if (retry == null || _registering) return;
+      retry.cancel();
+      _registrationRetry = null;
       unawaited(_sync());
     });
     unawaited(_start());
@@ -297,6 +327,7 @@ class DwPush extends DwFlutterPlugin {
   Future<DwCallResult<void>?> pause() async {
     _chosen = true;
     _paused = true;
+    _cancelRegistrationRetry();
     final token = _token;
     if (token == null || _core.client.accountId == null) return null;
     final result = await _core.client.command(
@@ -321,6 +352,8 @@ class DwPush extends DwFlutterPlugin {
 
   Future<void> dispose() async {
     _disposed = true;
+    _cancelRegistrationRetry();
+    await _reachability?.cancel();
     await _accounts?.cancel();
     await _transport?.detach();
     await _opened.close();
@@ -383,8 +416,40 @@ class DwPush extends DwFlutterPlugin {
 
   void _onToken(String token) {
     if (token == _token) return;
+    // A retry was for the previous token; the open wait is the token's own
+    // and closes with its registration.
+    _cancelRegistrationRetry(abandonWait: false);
     _token = token;
     unawaited(_sync());
+  }
+
+  /// A retry belongs to one (account, token) pair: a sign-out, an account
+  /// change, a pause or disposal abandons it together with its open wait — a
+  /// wait nobody is left to finish is not a failure to report.
+  void _cancelRegistrationRetry({bool abandonWait = true}) {
+    _registrationRetry?.cancel();
+    _registrationRetry = null;
+    _registrationRetries = 0;
+    if (abandonWait && _delayedId != null && !_registering) {
+      _delayedId = null;
+      _delayedToken = null;
+    }
+  }
+
+  /// The registration's answer was lost: keep the attempt open and try the
+  /// same pair again after a growing pause, a bounded number of times.
+  void _scheduleRegistrationRetry() {
+    if (_disposed || _registrationRetry != null) return;
+    if (_registrationRetries >= registrationRetryDelays.length) {
+      _registrationRetries = 0;
+      _recordToken(DwOperationPhase.failed);
+      return;
+    }
+    final delay = registrationRetryDelays[_registrationRetries++];
+    _registrationRetry = Timer(delay, () {
+      _registrationRetry = null;
+      unawaited(_sync());
+    });
   }
 
   /// Registers the current (account, token) pair unless it already is. One
@@ -409,6 +474,9 @@ class DwPush extends DwFlutterPlugin {
       switch (result) {
         case DwCallOk():
           // The pair the call was made for, whatever changed meanwhile.
+          _registrationRetry?.cancel();
+          _registrationRetry = null;
+          _registrationRetries = 0;
           _registered = (accountId, token);
           if (_delayedToken == token && _accountId == accountId) {
             _recordToken(DwOperationPhase.recovered);
@@ -430,9 +498,11 @@ class DwPush extends DwFlutterPlugin {
             source: DwErrorSource.client,
           );
       }
+    } on DwTimeoutException {
+      // The answer was lost past the call deadline, not refused: the same
+      // pair is tried again, and the open wait closes with its outcome.
+      _scheduleRegistrationRetry();
     } catch (error, stackTrace) {
-      // Offline past the call deadline: the next token, sign-in or restart
-      // tries again.
       _core.handleError(error, stackTrace, source: DwErrorSource.client);
     } finally {
       _registering = false;
