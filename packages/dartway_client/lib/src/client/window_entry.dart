@@ -201,7 +201,8 @@ final class _WindowEntry<T extends DwDataObject> extends _Entry {
   }
 
   @override
-  void onResponse(_Op target, DwApiResponse response) {
+  void onResponse(_Op target, _Answered answer) {
+    final response = answer.response;
     if (response is! DwApiOk) {
       finish(target, () => answerNotOk(target, response));
       return;
@@ -210,7 +211,7 @@ final class _WindowEntry<T extends DwDataObject> extends _Entry {
     try {
       window = _typed.decodeResult(response.result, client.protocol);
     } catch (error, stackTrace) {
-      undecodable(target, error, stackTrace);
+      undecodable(target, answer, error, stackTrace);
       return;
     }
     switch (target.kind) {

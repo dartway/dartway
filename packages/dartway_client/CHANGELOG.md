@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A protocol failure's text names the call, the HTTP status, the cause type
+  and the parse position; it never quotes the answer it failed to read.
+- Observe API reachability and typed operation outcomes across retries.
+
 ## 0.26.0
 
 - Advance in lockstep with the core family.

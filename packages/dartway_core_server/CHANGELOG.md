@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Forward validated operation and server incident references from client diagnostics.
+
 ## 0.26.0
 
 - Refuse the forward-compatible `DwIdentifierKind.unknown` on every identifier

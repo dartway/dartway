@@ -324,6 +324,47 @@ void main() {
       },
     );
 
+    test(
+      'a recovered request emits one correlated wait with its final outcome',
+      () async {
+        final h = Harness()..serveRooms();
+        await h.start();
+        final events = <DwOperationSignal>[];
+        final observed = <DwOperationObservation>[];
+        final a = h.client.operationSignals.listen(events.add);
+        final b = h.client.operations.listen(observed.add);
+        addTearDown(a.cancel);
+        addTearDown(b.cancel);
+        h.server.interceptPost = (_) {
+          h.server.interceptPost = null;
+          return const DwHttpReply(status: 504, body: '');
+        };
+        await h.client.fetch(const ListRooms());
+        await settle();
+        expect(events.map((s) => s.phase), [
+          DwOperationPhase.waiting,
+          DwOperationPhase.recovered,
+        ]);
+        expect(events[0].id, events[1].id);
+        expect(observed.single.outcome, DwOperationOutcome.completed);
+        expect(observed.single.operation, 'ListRooms');
+      },
+    );
+    test('a lost command cannot be retried under another account', () async {
+      final h = Harness();
+      await h.start();
+      final client = h.client;
+      h.server.interceptPost = (post) async {
+        h.server.interceptPost = null;
+        await client.signIn(bob);
+        return const DwHttpReply(status: 504, body: '');
+      };
+      await expectLater(
+        client.command(const DeleteRoom(1)),
+        throwsA(isA<DwSessionChangedException>()),
+      );
+      expect(h.server.callsOf<DeleteRoom>(), isEmpty);
+    });
     test("a gateway's 503 without a DartWay body is retried", () async {
       final h = Harness()..serveRooms();
       await h.start();
@@ -455,16 +496,56 @@ void main() {
       },
     );
 
-    test('a result that does not decode is a DwProtocolException', () async {
+    test('an unreadable answer names the call, status and parse position, '
+        'never the body', () async {
       final h = Harness();
-      h.server.interceptPost = (post) => DwHttpReply(
+      h.server.interceptPost = (post) => const DwHttpReply(
         status: 200,
-        body: jsonEncode(const DwApiResponse.ok({'id': 'x'}).toJson()),
+        body: '<html>MARKER-SECRET-BODY</html>',
       );
       await h.start();
       await expectLater(
         h.client.fetch(const GetRoom(1)),
-        throwsA(isA<DwProtocolException>()),
+        throwsA(
+          isA<DwProtocolException>().having(
+            (e) => e.toString(),
+            'toString()',
+            allOf(
+              contains('GetRoom'),
+              contains('HTTP 200'),
+              contains('FormatException'),
+              contains('offset'),
+              isNot(contains('MARKER-SECRET-BODY')),
+            ),
+          ),
+        ),
+      );
+    });
+
+    test('a result that does not decode names the call and the cause type, '
+        'never the value', () async {
+      final h = Harness();
+      h.server.interceptPost = (post) => DwHttpReply(
+        status: 200,
+        body: jsonEncode(
+          const DwApiResponse.ok({'id': 'MARKER-SECRET-VALUE'}).toJson(),
+        ),
+      );
+      await h.start();
+      await expectLater(
+        h.client.fetch(const GetRoom(1)),
+        throwsA(
+          isA<DwProtocolException>().having(
+            (e) => e.toString(),
+            'toString()',
+            allOf(
+              contains('Cannot decode the result of GetRoom'),
+              contains('HTTP 200'),
+              contains('TypeError'),
+              isNot(contains('MARKER-SECRET-VALUE')),
+            ),
+          ),
+        ),
       );
     });
   });

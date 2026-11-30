@@ -64,6 +64,7 @@ final class World {
     DwPush push, {
     DwAuthSession? session,
     DwWireProtocol? appProtocol,
+    DwClientOptions clientOptions = dwFakeClientOptions,
   }) async {
     final core = DwFlutterCore(
       config: DwFlutterConfig(
@@ -78,7 +79,7 @@ final class World {
       httpTransport: server.httpTransport,
       liveConnector: server.liveConnector,
       tokenStore: DwMemoryTokenStore(session),
-      clientOptions: dwFakeClientOptions,
+      clientOptions: clientOptions,
       plugins: [push],
     );
     addTearDown(core.dispose);
@@ -90,7 +91,7 @@ final class World {
 
 /// A transport whose named calls never answer — the iOS simulator, or a
 /// bundle id that differs from `GoogleService-Info.plist` (#294).
-final class SilentTransport extends DwPushTransportClient {
+base class SilentTransport extends DwPushTransportClient {
   SilentTransport(this.silent);
 
   final Set<String> silent;
@@ -127,6 +128,20 @@ final class SilentTransport extends DwPushTransportClient {
   @override
   Future<Map<Object?, Object?>?> takeInitialOpen() =>
       _call('takeInitialOpen', null);
+}
+
+final class LateTokenTransport extends SilentTransport {
+  LateTokenTransport() : super({});
+  final gate = Completer<String?>();
+  late DwPushTransportEvents events;
+
+  @override
+  Future<void> attach(DwPushTransportEvents events) async {
+    this.events = events;
+  }
+
+  @override
+  Future<String?> token() => gate.future;
 }
 
 /// A transport whose `attach` completes only when the test releases it —
@@ -372,6 +387,178 @@ void main() {
       },
     );
 
+    group('a registration whose answer was lost', () {
+      const quick = DwClientOptions(
+        callTimeout: Duration(milliseconds: 300),
+        retryDelay: Duration(milliseconds: 5),
+        maxRetryDelay: Duration(milliseconds: 10),
+        releaseDelay: Duration.zero,
+      );
+      List<String> pushPhases(World world) => world.reports
+          .map((r) => r.error)
+          .whereType<DwOperationSignal>()
+          .where((s) => s.operation == 'PushTokenRegistration')
+          .map((s) => '${s.phase.name} ${s.id}')
+          .toList();
+      Future<void> waitFor(bool Function() condition) async {
+        final until = DateTime.now().add(const Duration(seconds: 5));
+        while (!condition() && DateTime.now().isBefore(until)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+
+      test('completes once the API is back, under one operation id', () async {
+        final transport = LateTokenTransport();
+        final push = DwPush(
+          transports: [transport],
+          reportUnansweredAfter: const Duration(milliseconds: 10),
+          registrationRetryDelays: const [Duration(milliseconds: 50)],
+        );
+        await world.start(push, session: alice, clientOptions: quick);
+        await waitFor(() => pushPhases(world).isNotEmpty);
+        expect(pushPhases(world).single, startsWith('waiting'));
+        // The token arrives while the API is away: its registration is lost.
+        world.server.reachable = false;
+        transport.gate.complete('device-9');
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        expect(world.registrations, isEmpty);
+        expect(pushPhases(world), hasLength(1));
+        world.server.reachable = true;
+        await waitFor(() => world.registrations.isNotEmpty);
+        expect(world.registrations.map((r) => (r.$1, r.$2.token)), [
+          (alice.id, 'device-9'),
+        ]);
+        final phases = pushPhases(world);
+        expect(phases.map((p) => p.split(' ').first), ['waiting', 'recovered']);
+        expect(
+          phases.last.split(' ').last,
+          phases.first.split(' ').last,
+          reason: 'the outcome closes the attempt it opened',
+        );
+        expect(
+          world.server.callsOf<DwRegisterPushToken>().length,
+          1,
+          reason: 'only the retry that found the API reached the server',
+        );
+        expect(
+          world.reports.map((r) => r.error).whereType<DwTimeoutException>(),
+          isEmpty,
+          reason: 'a lost answer is no incident of its own',
+        );
+      });
+
+      test(
+        'a replacement token closes the old wait and has its own outcome',
+        () async {
+          final transport = LateTokenTransport();
+          final push = DwPush(
+            transports: [transport],
+            reportUnansweredAfter: const Duration(milliseconds: 10),
+            registrationRetryDelays: const [Duration(seconds: 30)],
+          );
+          await world.start(push, session: alice, clientOptions: quick);
+          await waitFor(() => pushPhases(world).isNotEmpty);
+          final first = pushPhases(world).single.split(' ').last;
+          world.server.reachable = false;
+          transport.gate.complete('original-token');
+          await waitFor(
+            () => world.reports.any(
+              (r) =>
+                  r.error is DwOperationSignal &&
+                  (r.error as DwOperationSignal).phase ==
+                      DwOperationPhase.unanswered,
+            ),
+          );
+          world.server.reachable = true;
+          transport.events.onToken('replacement-token');
+          await waitFor(() => world.registrations.isNotEmpty);
+          final phases = pushPhases(world);
+          expect(phases.map((p) => p.split(' ').first), [
+            'waiting',
+            'unanswered',
+            'waiting',
+            'recovered',
+          ]);
+          final second = phases.last.split(' ').last;
+          expect(second, isNot(first));
+          expect(phases, [
+            'waiting $first',
+            'unanswered $first',
+            'waiting $second',
+            'recovered $second',
+          ]);
+          expect(world.registrations.map((r) => r.$2.token), [
+            'replacement-token',
+          ]);
+        },
+      );
+
+      test('closes the attempt as failed once the retries are spent', () async {
+        final transport = LateTokenTransport();
+        final push = DwPush(
+          transports: [transport],
+          reportUnansweredAfter: const Duration(milliseconds: 10),
+          registrationRetryDelays: const [
+            Duration(milliseconds: 20),
+            Duration(milliseconds: 20),
+          ],
+        );
+        await world.start(push, session: alice, clientOptions: quick);
+        await waitFor(() => pushPhases(world).isNotEmpty);
+        world.server.reachable = false;
+        transport.gate.complete('device-10');
+        await waitFor(
+          () => pushPhases(world).any((p) => p.startsWith('failed')),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final phases = pushPhases(world);
+        expect(phases.map((p) => p.split(' ').first), ['waiting', 'failed']);
+        expect(
+          phases.last.split(' ').last,
+          phases.first.split(' ').last,
+          reason: 'the terminal outcome names the same attempt',
+        );
+        int lostCalls() => world.reports
+            .map((r) => r.error)
+            .whereType<DwOperationSignal>()
+            .where(
+              (s) =>
+                  s.operation == 'DwRegisterPushToken' &&
+                  s.phase == DwOperationPhase.unanswered,
+            )
+            .length;
+        expect(lostCalls(), 3, reason: 'the lost call and two retries');
+        expect(world.registrations, isEmpty);
+      });
+
+      test(
+        'is abandoned by an account change, not sent for the old one',
+        () async {
+          final transport = LateTokenTransport();
+          final push = DwPush(
+            transports: [transport],
+            reportUnansweredAfter: const Duration(milliseconds: 10),
+            registrationRetryDelays: const [Duration(seconds: 30)],
+          );
+          final core = await world.start(push, clientOptions: quick);
+          await waitFor(() => pushPhases(world).isNotEmpty);
+          world.server.reachable = false;
+          transport.gate.complete('device-11');
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          expect(pushPhases(world).single, startsWith('waiting'));
+          world.server.reachable = true;
+          await core.signIn(bob);
+          await waitFor(() => world.registrations.isNotEmpty);
+          expect(world.registrations.map((r) => (r.$1, r.$2.token)), [
+            (bob.id, 'device-11'),
+          ]);
+          expect(pushPhases(world), hasLength(1));
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          expect(world.registrations, hasLength(1));
+        },
+      );
+    });
+
     test('pause unregisters and stops registering until resumed', () async {
       final transport = DwFakePushTransport(issuedToken: 'device-8');
       final push = DwPush(transports: [transport]);
@@ -473,10 +660,48 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         expect(
           world.reports.map((r) => '${r.error}'),
-          contains(contains('$call did not answer')),
+          contains(
+            call == 'token'
+                ? contains('PushTokenRegistration: waiting')
+                : contains('$call did not answer'),
+          ),
         );
       });
     }
+
+    test(
+      'a late token is resolved only after its actual registration',
+      () async {
+        final transport = LateTokenTransport();
+        await world.start(
+          DwPush(
+            transports: [transport],
+            reportUnansweredAfter: const Duration(milliseconds: 10),
+          ),
+          session: alice,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final waiting = world.reports
+            .map((r) => r.error)
+            .whereType<DwOperationSignal>()
+            .single;
+        expect(waiting.phase, DwOperationPhase.waiting);
+        expect(world.registrations, isEmpty);
+        transport.gate.complete('fixture-device-secret');
+        await settle();
+        final records = world.reports
+            .map((r) => r.error)
+            .whereType<DwOperationSignal>()
+            .toList();
+        expect(world.registrations, hasLength(1));
+        expect(records.map((r) => r.id).toSet(), {waiting.id});
+        expect(records.map((r) => r.phase), [
+          DwOperationPhase.waiting,
+          DwOperationPhase.recovered,
+        ]);
+        expect(records.join(), isNot(contains('fixture-device-secret')));
+      },
+    );
 
     test('a silent takeInitialOpen does not hold up the token', () async {
       await world.start(

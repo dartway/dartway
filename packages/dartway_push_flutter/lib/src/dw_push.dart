@@ -50,6 +50,15 @@ import 'dw_push_transport_client.dart';
 /// Everything it needs comes from the core it is initialized with; it never
 /// reads the app's `dw`, which does not exist yet while its constructor runs
 /// (#54).
+const defaultRegistrationRetryDelays = [
+  Duration(seconds: 2),
+  Duration(seconds: 4),
+  Duration(seconds: 8),
+  Duration(seconds: 16),
+  Duration(seconds: 32),
+  Duration(seconds: 60),
+];
+
 class DwPush extends DwFlutterPlugin {
   DwPush({
     required List<DwPushTransportClient> transports,
@@ -57,7 +66,14 @@ class DwPush extends DwFlutterPlugin {
     this.isEnabled,
     this.reportUnansweredAfter = const Duration(seconds: 10),
     this.permissionDeadline = const Duration(seconds: 10),
+    this.registrationRetryDelays = defaultRegistrationRetryDelays,
   }) : transports = List.unmodifiable(transports);
+
+  /// How long the plugin waits before each retry of a registration whose
+  /// answer was lost (a timeout): bounded, growing, and ended by the API
+  /// coming back, a new token, a sign-in or a pause. After the last delay the
+  /// attempt is closed as failed.
+  final List<Duration> registrationRetryDelays;
 
   /// The transports this app ships, most preferred first: the first that
   /// supports the platform and is available on the device is used.
@@ -105,9 +121,16 @@ class DwPush extends DwFlutterPlugin {
   StreamSubscription<int?>? _accounts;
 
   String? _token;
+  Future<void>? _tokenFetch;
+  String? _delayedId;
+  String? _delayedToken;
   int? _accountId;
   (int, String)? _registered;
   bool _registering = false;
+  StreamSubscription<DwApiReachability>? _reachability;
+  Timer? _registrationRetry;
+  int _registrationRetries = 0;
+  int _registrationGeneration = 0;
 
   final List<DwPushOpened> _pendingOpens = [];
   late final StreamController<DwPushOpened> _opened =
@@ -153,7 +176,18 @@ class DwPush extends DwFlutterPlugin {
       // A sign-out revokes the key the registration was bound to: the next
       // sign-in, even as the same account, registers under its new key.
       if (accountId == null) _registered = null;
+      if (accountId != _accountId) _cancelRegistrationRetry();
       _accountId = accountId;
+      unawaited(_sync());
+    });
+    // The API came back: the registration whose answer was lost goes out now
+    // instead of waiting for its next backoff slot.
+    _reachability = core.client.apiReachabilityStream.listen((reachability) {
+      if (reachability != DwApiReachability.reachable) return;
+      final retry = _registrationRetry;
+      if (retry == null || _registering) return;
+      retry.cancel();
+      _registrationRetry = null;
       unawaited(_sync());
     });
     unawaited(_start());
@@ -294,6 +328,7 @@ class DwPush extends DwFlutterPlugin {
   Future<DwCallResult<void>?> pause() async {
     _chosen = true;
     _paused = true;
+    _cancelRegistrationRetry();
     final token = _token;
     if (token == null || _core.client.accountId == null) return null;
     final result = await _core.client.command(
@@ -318,6 +353,8 @@ class DwPush extends DwFlutterPlugin {
 
   Future<void> dispose() async {
     _disposed = true;
+    _cancelRegistrationRetry();
+    await _reachability?.cancel();
     await _accounts?.cancel();
     await _transport?.detach();
     await _opened.close();
@@ -333,29 +370,112 @@ class DwPush extends DwFlutterPlugin {
     return null;
   }
 
-  Future<void> _fetchToken() async {
+  Future<void> _fetchToken() => _tokenFetch ??= _readToken().whenComplete(() {
+    _tokenFetch = null;
+  });
+
+  void _recordToken(DwOperationPhase phase) {
+    final id = _delayedId;
+    if (id == null || _disposed) return;
+    _core.client.recordOperation(
+      DwOperationSignal('PushTokenRegistration', id, phase),
+    );
+    if (phase != DwOperationPhase.waiting) {
+      _delayedId = null;
+      _delayedToken = null;
+    }
+  }
+
+  Future<void> _readToken() async {
     final transport = _transport;
     if (transport == null) return;
-    final token = await _answer('token', transport.token);
-    if (token != null && token.isNotEmpty) _onToken(token);
+    final tokenBeforeRead = _token;
+    final watch = Timer(reportUnansweredAfter, () {
+      if (_disposed || _delayedId != null || _token != tokenBeforeRead) return;
+      _delayedId = _core.client.newOperationId();
+      _recordToken(DwOperationPhase.waiting);
+    });
+    try {
+      final token = await transport.token();
+      // A refresh delivered while this read was pending is newer.
+      if (_disposed || _token != tokenBeforeRead) return;
+      if (token == null || token.isEmpty) {
+        _recordToken(DwOperationPhase.unanswered);
+        return;
+      }
+      if (_accountId != null && _registered == (_accountId, token)) {
+        _recordToken(DwOperationPhase.recovered);
+      }
+      _onToken(token);
+      await _sync();
+    } catch (_) {
+      _recordToken(DwOperationPhase.failed);
+      rethrow;
+    } finally {
+      watch.cancel();
+    }
   }
 
   void _onToken(String token) {
-    if (token == _token) return;
+    if (_disposed) return;
+    if (token == _token) {
+      if (_delayedId != null) _delayedToken = token;
+      return;
+    }
+    if (_delayedId != null && _delayedToken != null && _delayedToken != token) {
+      // The old token never received confirmation. Track its replacement
+      // independently so a late reply cannot close the wrong attempt.
+      _recordToken(DwOperationPhase.unanswered);
+      _delayedId = _core.client.newOperationId();
+      _recordToken(DwOperationPhase.waiting);
+    }
+    if (_delayedId != null) _delayedToken = token;
+    _cancelRegistrationRetry(abandonWait: false);
     _token = token;
     unawaited(_sync());
+  }
+
+  /// A retry belongs to one (account, token) pair: a sign-out, an account
+  /// change, a pause or disposal abandons it together with its open wait — a
+  /// wait nobody is left to finish is not a failure to report.
+  void _cancelRegistrationRetry({bool abandonWait = true}) {
+    _registrationRetry?.cancel();
+    _registrationRetry = null;
+    _registrationRetries = 0;
+    _registrationGeneration++;
+    if (abandonWait) {
+      _delayedId = null;
+      _delayedToken = null;
+    }
+  }
+
+  /// The registration's answer was lost: keep the attempt open and try the
+  /// same pair again after a growing pause, a bounded number of times.
+  void _scheduleRegistrationRetry() {
+    if (_disposed || _registrationRetry != null) return;
+    if (_registrationRetries >= registrationRetryDelays.length) {
+      _registrationRetries = 0;
+      _recordToken(DwOperationPhase.failed);
+      return;
+    }
+    final delay = registrationRetryDelays[_registrationRetries++];
+    _registrationRetry = Timer(delay, () {
+      _registrationRetry = null;
+      unawaited(_sync());
+    });
   }
 
   /// Registers the current (account, token) pair unless it already is. One
   /// call at a time; a change that arrives during a call is caught up after
   /// it.
   Future<void> _sync() async {
-    if (_registering || _paused) return;
+    if (_registering || _paused || _disposed) return;
     final accountId = _accountId;
     final token = _token;
     final transport = _transport;
     if (accountId == null || token == null || transport == null) return;
     if (_registered == (accountId, token)) return;
+    final generation = _registrationGeneration;
     _registering = true;
     try {
       final result = await _core.client.command(
@@ -365,33 +485,54 @@ class DwPush extends DwFlutterPlugin {
           platform: platform ?? _currentPlatform(),
         ),
       );
+      if (generation != _registrationGeneration) return;
       switch (result) {
         case DwCallOk():
           // The pair the call was made for, whatever changed meanwhile.
+          _registrationRetry?.cancel();
+          _registrationRetry = null;
+          _registrationRetries = 0;
           _registered = (accountId, token);
+          if (_delayedToken == token && _accountId == accountId) {
+            _recordToken(DwOperationPhase.recovered);
+          }
         case DwNotAuthenticated():
           break; // Signed out meanwhile; the next sign-in registers.
         case DwCallRefused(:final refusal):
+          if (_delayedToken == token) _recordToken(DwOperationPhase.failed);
           _core.handleError(
-            StateError('The push token was refused: ${refusal.code}'),
+            DwRefusalException(refusal),
             StackTrace.current,
             source: DwErrorSource.client,
           );
-        case DwCallFailed():
+        case DwCallFailed(:final incidentId):
+          if (_delayedToken == token) _recordToken(DwOperationPhase.failed);
           _core.handleError(
-            StateError('Registering the push token failed: $result'),
+            DwFailedException(incidentId, call: 'DwRegisterPushToken'),
             StackTrace.current,
             source: DwErrorSource.client,
           );
       }
+    } on DwTimeoutException {
+      // The answer was lost past the call deadline, not refused: the same
+      // pair is tried again, and the open wait closes with its outcome.
+      if (generation == _registrationGeneration) {
+        if (_delayedId == null) {
+          _delayedId = _core.client.newOperationId();
+          _delayedToken = token;
+          _recordToken(DwOperationPhase.waiting);
+        }
+        _scheduleRegistrationRetry();
+      }
     } catch (error, stackTrace) {
-      // Offline past the call deadline: the next token, sign-in or restart
-      // tries again.
-      _core.handleError(error, stackTrace, source: DwErrorSource.client);
+      if (generation == _registrationGeneration) {
+        _recordToken(DwOperationPhase.failed);
+        _core.handleError(error, stackTrace, source: DwErrorSource.client);
+      }
     } finally {
       _registering = false;
+      if (generation != _registrationGeneration) await _sync();
     }
-    if (_accountId != accountId || _token != token) await _sync();
   }
 
   void _onOpened(Map<Object?, Object?> data, DwPushOpenSource source) {

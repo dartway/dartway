@@ -53,7 +53,12 @@ final class DwNotAuthenticatedException implements Exception {
 /// stopped retrying and forgotten the idempotency key, so repeating the
 /// intent is a new command — which is why the timeout is generous by default.
 final class DwTimeoutException implements Exception {
-  const DwTimeoutException(this.call, this.timeout, {this.lastError});
+  const DwTimeoutException(
+    this.call,
+    this.timeout, {
+    this.lastError,
+    this.diagnosticId,
+  });
 
   /// The wire name of the call.
   final String call;
@@ -63,6 +68,7 @@ final class DwTimeoutException implements Exception {
   /// What the last failed attempt failed with — a socket error, a proxy's
   /// `503`; `null` when every attempt hung rather than failed.
   final Object? lastError;
+  final String? diagnosticId;
 
   @override
   bool operator ==(Object other) =>
@@ -119,9 +125,24 @@ final class DwProtocolException implements Exception {
   final String message;
   final Object? cause;
 
+  /// The cause by type and position only: its own text may quote the body it
+  /// failed to read, and a report carries this string, never the body.
   @override
-  String toString() =>
-      'DwProtocolException: $message${cause == null ? '' : ' ($cause)'}';
+  String toString() {
+    final described = cause;
+    if (described == null) return 'DwProtocolException: $message';
+    return 'DwProtocolException: $message (${describeCause(described)})';
+  }
+
+  static String describeCause(Object cause) {
+    if (cause is FormatException) {
+      final offset = cause.offset;
+      return offset == null
+          ? 'FormatException'
+          : 'FormatException at offset $offset';
+    }
+    return cause.runtimeType.toString();
+  }
 }
 
 /// The server closed the live socket because of what this client sent — a
@@ -240,4 +261,9 @@ final class DwUploadException implements Exception {
       '${status == null ? '' : ', HTTP $status'}'
       '${storageCode == null ? '' : ' $storageCode'}'
       '${lastError == null ? '' : '; last error: $lastError'})';
+}
+
+/// A command lost its answer and its original session ended before a retry.
+final class DwSessionChangedException implements Exception {
+  const DwSessionChangedException();
 }

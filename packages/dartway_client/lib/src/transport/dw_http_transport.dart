@@ -54,13 +54,25 @@ abstract interface class DwHttpTransport {
   void close();
 }
 
+/// Optional independent observation of the API and its database.
+abstract interface class DwHealthTransport {
+  Future<bool> probeHealth(Uri url);
+}
+
 /// Sends calls with `package:http`: `dart:io` on the VM and mobile, the
 /// browser's fetch on the web. Keeps connections alive between calls.
-final class DwHttpClientTransport implements DwHttpTransport {
+final class DwHttpClientTransport
+    implements DwHttpTransport, DwHealthTransport {
   DwHttpClientTransport([http.Client? client])
     : _client = client ?? http.Client();
 
   final http.Client _client;
+
+  @override
+  Future<bool> probeHealth(Uri url) async {
+    final response = await _client.get(url);
+    return response.statusCode == 200 && response.body == 'ok';
+  }
 
   @override
   Future<DwHttpReply> post(DwHttpPost post) async {

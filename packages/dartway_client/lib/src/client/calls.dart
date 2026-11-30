@@ -32,6 +32,8 @@ final class _Call {
 
   /// The token the last attempt carried.
   String? sentToken;
+  int? commandSessionVersion;
+  String? traceId;
 
   String get wireName => dto.dwTypeName;
 
@@ -48,9 +50,17 @@ sealed class _CallOutcome {
 
 /// The server answered; its updates have been applied.
 final class _Answered extends _CallOutcome {
-  const _Answered(this.response);
+  const _Answered(this.response, {this.httpStatus});
 
   final DwApiResponse response;
+  final int? httpStatus;
+
+  DwProtocolException decodeFailure(String callName, Object cause) =>
+      DwProtocolException(
+        'Cannot decode the result of $callName'
+        '${httpStatus == null ? '' : ' (HTTP $httpStatus)'}',
+        cause,
+      );
 }
 
 /// Something answered that is not a DartWay response.
@@ -110,6 +120,47 @@ extension on DwAppClient {
     DwServerCall<R> dto,
     DwPageQuery? page, {
     (String?,)? token,
+  }) async {
+    final started = Stopwatch()..start();
+    var outcome = DwOperationOutcome.clientFailure;
+    String? incidentId;
+    try {
+      final result = await _runOneShot(dto, page, token: token);
+      outcome = switch (result) {
+        DwCallOk() => DwOperationOutcome.completed,
+        DwCallRefused() || DwNotAuthenticated() => DwOperationOutcome.refused,
+        DwCallFailed() => DwOperationOutcome.serverFailure,
+      };
+      if (result is DwCallFailed<R>) incidentId = result.incidentId;
+      return result;
+    } on DwTimeoutException {
+      outcome = DwOperationOutcome.unanswered;
+      rethrow;
+    } on DwProtocolException {
+      outcome = DwOperationOutcome.contractFailure;
+      rethrow;
+    } on DwSessionChangedException {
+      outcome = DwOperationOutcome.cancelled;
+      rethrow;
+    } on DwClientStoppedException {
+      outcome = DwOperationOutcome.cancelled;
+      rethrow;
+    } finally {
+      if (_observations.hasListener && !_observations.isClosed) {
+        _observations.add((
+          operation: dto.dwTypeName,
+          outcome: outcome,
+          elapsed: started.elapsed,
+          incidentId: incidentId,
+        ));
+      }
+    }
+  }
+
+  Future<DwCallResult<R>> _runOneShot<R>(
+    DwServerCall<R> dto,
+    DwPageQuery? page, {
+    (String?,)? token,
   }) {
     if (_lifecycle == _Lifecycle.stopped) {
       return Future.error(const DwClientStoppedException());
@@ -155,12 +206,13 @@ extension on DwAppClient {
                 call.wireName,
                 options.callTimeout,
                 lastError: lastError,
+                diagnosticId: call.traceId,
               );
             case _Unreadable(:final exception, :final stackTrace):
               Error.throwWithStackTrace(exception, stackTrace);
-            case _Answered(:final response):
+            case final _Answered answer:
               try {
-                return response.toResult(dto, protocol);
+                return answer.response.toResult(dto, protocol);
               } catch (error) {
                 if (DwAppClient._outdatedBy(error)) {
                   _becomeOutdated();
@@ -171,10 +223,7 @@ extension on DwAppClient {
                 // Generated codecs cast and throw TypeError; the envelope
                 // throws FormatException. Either way the server sent what
                 // this build cannot read.
-                throw DwProtocolException(
-                  'Cannot decode the result of ${call.wireName}',
-                  error,
-                );
+                throw answer.decodeFailure(call.wireName, error);
               }
           }
         }()
@@ -209,6 +258,17 @@ extension on DwAppClient {
     bool Function()? cancelled,
     void Function()? onUnreachable,
   }) async {
+    void signal(DwOperationPhase phase) {
+      if (call.traceId != null) {
+        recordOperation(DwOperationSignal(call.wireName, call.traceId!, phase));
+      }
+    }
+
+    _TimedOut deadline(Object? lastError) {
+      signal(DwOperationPhase.unanswered);
+      return _TimedOut(lastError);
+    }
+
     var failures = 0;
     Object? lastError;
     var toldUnreachable = false;
@@ -223,7 +283,13 @@ extension on DwAppClient {
       }
       final remaining = call.remaining;
       if (remaining != null && remaining <= Duration.zero) {
-        return _TimedOut(lastError);
+        return deadline(lastError);
+      }
+      if (call.dto is DwActionCommand && call.token == null) {
+        call.commandSessionVersion ??= _sessionVersion;
+        if (call.commandSessionVersion != _sessionVersion) {
+          throw const DwSessionChangedException();
+        }
       }
       final pinned = call.token;
       final token = pinned == null ? _session?.token : pinned.$1;
@@ -257,15 +323,24 @@ extension on DwAppClient {
       if (reply != null) {
         switch (_read(call, reply)) {
           case final DwApiResponse response:
+            _answerGeneration++;
+            _reachability.value = DwApiReachability.reachable;
+            signal(DwOperationPhase.recovered);
             _absorb(call, response);
             onSuccessfulCall?.call();
-            return _Answered(response);
+            return _Answered(response, httpStatus: reply.status);
           case final DwProtocolException exception:
+            signal(DwOperationPhase.failed);
             return _Unreadable(exception, StackTrace.current);
           case final retryable:
             lastError = retryable;
         }
       }
+      if (failures == 0 && _signals.hasListener) {
+        call.traceId = newOperationId();
+        signal(DwOperationPhase.waiting);
+      }
+      unawaited(checkApiReachability());
       failures++;
       if (onUnreachable != null &&
           !toldUnreachable &&
@@ -275,7 +350,7 @@ extension on DwAppClient {
       }
       final delay = _backoff(failures);
       final left = call.remaining;
-      if (left != null && left <= Duration.zero) return _TimedOut(lastError);
+      if (left != null && left <= Duration.zero) return deadline(lastError);
       await _retryAfter(left == null || delay < left ? delay : left);
     }
   }

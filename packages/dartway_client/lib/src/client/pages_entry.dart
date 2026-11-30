@@ -133,7 +133,8 @@ final class _PagesEntry<T extends DwDataObject> extends _Entry {
   }
 
   @override
-  void onResponse(_Op target, DwApiResponse response) {
+  void onResponse(_Op target, _Answered answer) {
+    final response = answer.response;
     if (response is! DwApiOk) {
       _accumulated = null;
       finish(target, () => answerNotOk(target, response));
@@ -144,7 +145,7 @@ final class _PagesEntry<T extends DwDataObject> extends _Entry {
       page = _typed.decodeResult(response.result, client.protocol);
     } catch (error, stackTrace) {
       _accumulated = null;
-      undecodable(target, error, stackTrace);
+      undecodable(target, answer, error, stackTrace);
       return;
     }
     switch (target.kind) {

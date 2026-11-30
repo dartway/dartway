@@ -104,6 +104,7 @@ class DwFlutterCore extends DwFlutterToolbox {
   late final DwAppClient client;
 
   DwDefaultErrorReporter? _reporter;
+  StreamSubscription<DwOperationSignal>? _operationSignals;
 
   /// Framework-owned reporter used when the app did not override reporting.
   @internal
@@ -117,6 +118,14 @@ class DwFlutterCore extends DwFlutterToolbox {
   /// session. Does not wait for the server — a start offline is a start.
   @override
   Future<void> init() async {
+    _operationSignals = client.operationSignals.listen(
+      (signal) => handleError(
+        signal,
+        StackTrace.empty,
+        source: DwErrorSource.client,
+        failedCall: signal.operation,
+      ),
+    );
     await super.init();
     if (_ownStore && plugins.maybeOf<DwKeyValueStorePlugin>() == null) {
       throw StateError(
@@ -133,6 +142,10 @@ class DwFlutterCore extends DwFlutterToolbox {
   /// releases the core.
   @override
   Future<void> dispose() async {
+    // A broadcast subscription detaches synchronously. Its completed future
+    // belongs to the listener's zone, which a widget harness may have closed.
+    unawaited(_operationSignals?.cancel());
+    _operationSignals = null;
     await _reporter?.stop();
     await client.stop();
     _providers.clear();
