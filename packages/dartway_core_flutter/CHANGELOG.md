@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A protocol failure reaches the report without the answer body: the
+  exception's text carries the call, status, cause type and offset only.
 - Report correlated operation waits, recovery, and server incident evidence.
 
 ## 0.26.0-dev.1

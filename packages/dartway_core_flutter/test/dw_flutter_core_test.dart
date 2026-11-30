@@ -750,6 +750,63 @@ void main() {
   });
 
   test(
+    'a protocol error report never carries the body it failed to read',
+    () async {
+      final world = World();
+      final store = _MemoryStore();
+      DwFlutterCore build(DwHttpTransport transport) => DwFlutterCore(
+        config: DwFlutterConfig(
+          appVersion: '1.0.0+1',
+          refusalText: (refusal) => refusal.code,
+          readLoadingBuilder: (_) => const SizedBox(),
+          readFailedBuilder: (_, _, _) => const SizedBox(),
+        ),
+        protocol: roomsProtocol,
+        baseUrl: world.server.baseUrl,
+        httpTransport: transport,
+        liveConnector: world.server.liveConnector,
+        plugins: [store],
+      );
+      DwProtocolException unreadable() => DwProtocolException(
+        'The answer to GetRoom (HTTP 200) is not a DartWay response',
+        const FormatException(
+          'Unexpected character',
+          '<html>MARKER-SECRET-BODY</html>',
+          7,
+        ),
+      );
+      final offline = DwMemoryHttpTransport((_) => throw Exception('offline'));
+      var core = build(offline);
+      await core.init();
+      core.handleError(
+        unreadable(),
+        StackTrace.fromString('#0 app.dart:1'),
+        failedCall: 'GetRoom',
+      );
+      await core.dispose();
+      final saved = store.values['dw.error-reports']! as String;
+      expect(saved, isNot(contains('MARKER-SECRET-BODY')));
+      expect(saved, contains('GetRoom'));
+      expect(saved, contains('HTTP 200'));
+      expect(saved, contains('FormatException at offset 7'));
+
+      final sent = <Map<String, Object?>>[];
+      final online = DwMemoryHttpTransport((post) {
+        sent.add((jsonDecode(post.body) as Map).cast<String, Object?>());
+        return const DwHttpReply(status: 204, body: '');
+      });
+      core = build(online);
+      await core.init();
+      expect(sent, hasLength(1));
+      expect(jsonEncode(sent.single), isNot(contains('MARKER-SECRET-BODY')));
+      expect(sent.single['errorType'], 'DwProtocolException');
+      expect(sent.single['error'], contains('GetRoom'));
+      expect(sent.single['error'], contains('FormatException at offset 7'));
+      await core.dispose();
+    },
+  );
+
+  test(
     'default reporter caps fields and a rejected item does not block the queue',
     () async {
       final world = World();
