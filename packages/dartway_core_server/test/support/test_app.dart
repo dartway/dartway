@@ -255,6 +255,7 @@ final class TestApp {
     Duration keyTouchInterval = const Duration(minutes: 10),
     DwAccountDeletion accountDeletion = DwAccountDeletion.byMember,
     bool linkByVerifiedEmail = false,
+    bool linkAcrossProvidersByVerifiedEmail = false,
     Map<DwIdentifierKind, DwIdentifierLinkPolicy> attachDelivery = const {},
     Future<void> Function(DwCallContext, int, DwIdentifierKind, String)?
     beforeCodeSignIn,
@@ -263,6 +264,7 @@ final class TestApp {
     accountDeletion: accountDeletion,
     attachDelivery: attachDelivery,
     linkByVerifiedEmail: linkByVerifiedEmail,
+    linkAcrossProvidersByVerifiedEmail: linkAcrossProvidersByVerifiedEmail,
     normalize: (kind, raw) {
       final value = raw.trim().toLowerCase();
       return switch (kind) {
