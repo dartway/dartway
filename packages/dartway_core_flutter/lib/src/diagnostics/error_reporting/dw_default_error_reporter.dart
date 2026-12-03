@@ -73,7 +73,13 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
           '${report.error.runtimeType}',
           DwClientErrorReport.maxErrorTypeBytes,
         );
-        final signature = _queueKey(errorType, stack, report.context.entries);
+        final message = _truncate('${report.error}', 4096);
+        final signature = _queueKey(
+          errorType,
+          stack,
+          message,
+          report.context.entries,
+        );
         final now = DateTime.now().toUtc();
         _recent.removeWhere((_, value) => !now.isBefore(value.until));
         Map<String, Object?>? existing;
@@ -99,7 +105,7 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
           final item = <String, Object?>{
             if (_deviceId != null) 'deviceId': _deviceId,
             'errorType': errorType,
-            'error': _truncate('${report.error}', 4096),
+            'error': message,
             'stackTrace': stack,
             'platform': _truncate(report.context.platform, 32),
             'appVersion': _nullableTruncate(report.context.appVersion, 64),
@@ -173,6 +179,7 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
               item['_signature'] = _queueKey(
                 item['errorType'] as String,
                 item['stackTrace'] as String? ?? '',
+                item['error'] as String? ?? '',
                 item['entries'] as Map? ?? const {},
               );
               persisted.add(item);
@@ -288,9 +295,18 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
   }
 
   // Persisted reports can outlive the process which captured them.
-  static String _queueKey(String type, String stack, Map entries) => jsonEncode(
-    [type, dwFirstAppFrame(stack), entries['installId'], entries['runId']],
-  );
+  static String _queueKey(
+    String type,
+    String stack,
+    String message,
+    Map entries,
+  ) => jsonEncode([
+    type,
+    dwFirstAppFrame(stack),
+    entries['installId'],
+    entries['runId'],
+    if (entries['runId'] != null) message.split('\n').first,
+  ]);
 
   static void _fitBody(Map<String, Object?> item) {
     final bounded = DwClientErrorReport.bounded(

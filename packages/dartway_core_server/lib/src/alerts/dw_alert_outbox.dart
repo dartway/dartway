@@ -91,12 +91,14 @@ final class DwAlertOutbox {
 UPDATE dw_alert_outbox SET repeat_count = repeat_count + @occurrences
 WHERE signature = @signature AND repeat_delivered_at IS NULL
   AND install_id IS NOT DISTINCT FROM @install::text AND run_id IS NOT DISTINCT FROM @run::text
+  AND (@run::text IS NULL OR split_part(error_text,chr(10),1)=@headline)
   AND window_ends_at > @at::timestamptz RETURNING id, window_ends_at
 ''',
       params: {
         'signature': i.signature,
         'install': i.installId,
         'run': i.runId,
+        'headline': '${i.error}'.split('\n').first,
         'at': i.at,
         'occurrences': i.occurrences,
       },
@@ -153,6 +155,9 @@ VALUES (@id, @signature, @where, @error, @stack, @account, @at, @initialRepeats,
                 candidate.signature == incident.signature &&
                 candidate.installId == incident.installId &&
                 candidate.runId == incident.runId &&
+                (incident.runId == null ||
+                    '${candidate.error}'.split('\n').first ==
+                        '${incident.error}'.split('\n').first) &&
                 candidate.at.isBefore(target.windowEndsAt);
             if (coalesces) repeats += candidate.occurrences;
             return coalesces;

@@ -63,12 +63,13 @@ void main() {
       ('A', 'Y'),
       ('B', 'Z'),
       (null, null),
+      ('A', 'X'),
     ]) {
       await worker.enqueue(
         DwServerIncident(
           id: 'event-${++n}',
           where: 'client iOS /login',
-          error: 'failed',
+          error: n == 6 ? 'another error' : 'failed',
           stackTrace: StackTrace.empty,
           signature: 'same',
           installId: install,
@@ -84,6 +85,7 @@ void main() {
       ('A', 'Y', 0),
       ('B', 'Z', 0),
       (null, null, 0),
+      ('A', 'X', 0),
     ]);
     await worker.stop();
   });
