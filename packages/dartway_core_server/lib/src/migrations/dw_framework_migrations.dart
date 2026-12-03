@@ -60,6 +60,13 @@ final List<DwDatabaseMigration> dwFrameworkMigrations = List.unmodifiable([
     _alertOutboxUp,
     _alertOutboxDown,
   ),
+  const _DwSqlMigration(
+    '20261203_000000_dw_alert_context',
+    [
+      'ALTER TABLE dw_alert_outbox ADD COLUMN install_id text, ADD COLUMN run_id text',
+    ],
+    ['ALTER TABLE dw_alert_outbox DROP COLUMN install_id, DROP COLUMN run_id'],
+  ),
 ]);
 
 const List<String> _alertOutboxUp = [

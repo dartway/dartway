@@ -58,6 +58,10 @@ void main() {
     'valid anonymous reports enter alerts with server-derived context and signature',
     () async {
       final value = report()..['errorType'] = 'AnonymousReportError';
+      (value['entries'] as Map<String, String>).addAll({
+        'installId': 'a' * 32,
+        'runId': 'b' * 32,
+      });
       final answer = await send(value);
       expect(answer.status, 204);
       const signature =
@@ -74,6 +78,9 @@ void main() {
       expect(incident.accountId, isNull);
       expect('${incident.error}', contains('tenant: north'));
       expect('${incident.error}', isNot(contains('account: forged')));
+      expect(incident.installId, 'a' * 32);
+      expect(incident.runId, 'b' * 32);
+      expect('${incident.error}', isNot(contains('installId:')));
       expect(incident.signature, signature);
       expect(incident.signature, isNot(startsWith('command ')));
     },

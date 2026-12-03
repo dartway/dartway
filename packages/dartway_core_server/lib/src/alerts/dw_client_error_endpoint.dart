@@ -76,7 +76,8 @@ final class DwClientErrorEndpoint {
       if (report.featureIds.isNotEmpty)
         'features: ${report.featureIds.join(', ')}',
       for (final item in report.entries.entries)
-        if (item.key != 'account') '${item.key}: ${item.value}',
+        if (!const {'account', 'installId', 'runId'}.contains(item.key))
+          '${item.key}: ${item.value}',
       if (report.count > 1) 'device occurrences: ${report.count}',
     ].join('\n');
     final platform = dwNormalizeClientErrorLabel(report.platform);
@@ -88,6 +89,8 @@ final class DwClientErrorEndpoint {
       error: context,
       stackTrace: StackTrace.fromString(report.stackTrace),
       accountId: ctx.accountId,
+      installId: _opaqueId(report.entries['installId']),
+      runId: _opaqueId(report.entries['runId']),
       signature: _signature(
         platform,
         report.errorType,
@@ -98,6 +101,10 @@ final class DwClientErrorEndpoint {
     );
     return DwHttpResponse.empty();
   }
+
+  static final _hexId = RegExp(r'^[0-9a-f]{32}$');
+  static String? _opaqueId(String? id) =>
+      id != null && id.length == 32 && _hexId.hasMatch(id) ? id : null;
 
   static String _signature(
     String platform,

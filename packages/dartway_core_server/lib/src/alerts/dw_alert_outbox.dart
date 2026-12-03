@@ -90,10 +90,13 @@ final class DwAlertOutbox {
       '''
 UPDATE dw_alert_outbox SET repeat_count = repeat_count + @occurrences
 WHERE signature = @signature AND repeat_delivered_at IS NULL
+  AND install_id IS NOT DISTINCT FROM @install::text AND run_id IS NOT DISTINCT FROM @run::text
   AND window_ends_at > @at::timestamptz RETURNING id, window_ends_at
 ''',
       params: {
         'signature': i.signature,
+        'install': i.installId,
+        'run': i.runId,
         'at': i.at,
         'occurrences': i.occurrences,
       },
@@ -108,14 +111,16 @@ WHERE signature = @signature AND repeat_delivered_at IS NULL
       '''
 INSERT INTO dw_alert_outbox
  (id, signature, where_text, error_text, stack_trace, account_id, happened_at, repeat_count,
-  window_started_at, window_ends_at, project, environment, version)
+  window_started_at, window_ends_at, project, environment, version, install_id, run_id)
 VALUES (@id, @signature, @where, @error, @stack, @account, @at, @initialRepeats,
         @at, @at::timestamptz + @window::int8 * interval '1 microsecond',
-        @project, @environment, @version)
+        @project, @environment, @version, @install, @run)
 ''',
       params: {
         'id': i.id,
         'signature': i.signature,
+        'install': i.installId,
+        'run': i.runId,
         'where': i.where,
         'error': '${i.error}',
         'stack': '${i.stackTrace}',
@@ -146,6 +151,8 @@ VALUES (@id, @signature, @where, @error, @stack, @account, @at, @initialRepeats,
           pending.removeWhere((candidate) {
             final coalesces =
                 candidate.signature == incident.signature &&
+                candidate.installId == incident.installId &&
+                candidate.runId == incident.runId &&
                 candidate.at.isBefore(target.windowEndsAt);
             if (coalesces) repeats += candidate.occurrences;
             return coalesces;
@@ -247,6 +254,8 @@ WHERE initial_delivered_at IS NULL
           : row.get<String>('error_text'),
       stackTrace: StackTrace.fromString(row.get<String>('stack_trace')),
       accountId: row['account_id'] as int?,
+      installId: row['install_id'] as String?,
+      runId: row['run_id'] as String?,
       at: row.get<DateTime>('happened_at'),
       repeatCount: followUp ? repeats : 0,
       project: row['project'] as String?,

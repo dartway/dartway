@@ -16,6 +16,8 @@ final class DwServerIncident {
     required this.error,
     required this.stackTrace,
     this.accountId,
+    this.installId,
+    this.runId,
     this.repeatCount = 0,
     this.occurrences = 1,
     this.project,
@@ -34,6 +36,8 @@ final class DwServerIncident {
   final Object error;
   final StackTrace stackTrace;
   final int? accountId;
+  final String? installId;
+  final String? runId;
 
   /// Repetitions represented by a coalesced follow-up delivery.
   final int repeatCount;
@@ -106,6 +110,8 @@ final class DwHttpAlertSink implements DwAlertSink {
           'error': _truncate('${incident.error}', 4 * 1024),
           'stackTrace': _truncate('${incident.stackTrace}', 16 * 1024),
           'accountId': incident.accountId,
+          'installId': ?incident.installId,
+          'runId': ?incident.runId,
           'at': incident.at.toUtc().toIso8601String(),
           'signature': incident.signature,
           'repeatCount': incident.repeatCount,
@@ -328,6 +334,8 @@ final class DwAlertGate {
     required Object error,
     required StackTrace stackTrace,
     int? accountId,
+    String? installId,
+    String? runId,
     String? signature,
     int occurrences = 1,
   }) {
@@ -337,6 +345,8 @@ final class DwAlertGate {
       error: error,
       stackTrace: stackTrace,
       accountId: accountId,
+      installId: installId,
+      runId: runId,
       signature: signature,
       occurrences: occurrences,
     );

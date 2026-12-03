@@ -73,7 +73,7 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
           '${report.error.runtimeType}',
           DwClientErrorReport.maxErrorTypeBytes,
         );
-        final signature = '$errorType|${dwFirstAppFrame(stack)}';
+        final signature = _queueKey(errorType, stack, report.context.entries);
         final now = DateTime.now().toUtc();
         _recent.removeWhere((_, value) => !now.isBefore(value.until));
         Map<String, Object?>? existing;
@@ -170,8 +170,11 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
               if (entry.key is String) item[entry.key as String] = entry.value;
             }
             if (item['errorType'] is String && item['count'] is int) {
-              item['_signature'] =
-                  '${item['errorType']}|${dwFirstAppFrame(item['stackTrace'] as String? ?? '')}';
+              item['_signature'] = _queueKey(
+                item['errorType'] as String,
+                item['stackTrace'] as String? ?? '',
+                item['entries'] as Map? ?? const {},
+              );
               persisted.add(item);
             }
           }
@@ -283,6 +286,11 @@ final class DwDefaultErrorReporter with WidgetsBindingObserver {
     }
     return out.toString();
   }
+
+  // Persisted reports can outlive the process which captured them.
+  static String _queueKey(String type, String stack, Map entries) => jsonEncode(
+    [type, dwFirstAppFrame(stack), entries['installId'], entries['runId']],
+  );
 
   static void _fitBody(Map<String, Object?> item) {
     final bounded = DwClientErrorReport.bounded(

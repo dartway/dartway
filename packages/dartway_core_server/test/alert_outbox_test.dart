@@ -54,6 +54,40 @@ void main() {
     }
   }
 
+  test('durable repeats stay within one installation and launch', () async {
+    final worker = outbox(_SwitchableSink(), window: const Duration(hours: 1));
+    var n = 0;
+    for (final (install, run) in [
+      ('A', 'X'),
+      ('A', 'X'),
+      ('A', 'Y'),
+      ('B', 'Z'),
+      (null, null),
+    ]) {
+      await worker.enqueue(
+        DwServerIncident(
+          id: 'event-${++n}',
+          where: 'client iOS /login',
+          error: 'failed',
+          stackTrace: StackTrace.empty,
+          signature: 'same',
+          installId: install,
+          runId: run,
+        ),
+      );
+    }
+    final rows = await opened.db.query(
+      'SELECT install_id,run_id,repeat_count FROM dw_alert_outbox ORDER BY id',
+    );
+    expect(rows.map((r) => (r['install_id'], r['run_id'], r['repeat_count'])), [
+      ('A', 'X', 1),
+      ('A', 'Y', 0),
+      ('B', 'Z', 0),
+      (null, null, 0),
+    ]);
+    await worker.stop();
+  });
+
   test(
     'a sink outage is retried and accepted exactly once after recovery',
     () async {
