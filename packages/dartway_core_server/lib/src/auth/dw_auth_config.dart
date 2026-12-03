@@ -43,6 +43,7 @@ final class DwAuthConfig {
     this.onAccountDeleting,
     this.onExternalAccountCreated,
     this.linkByVerifiedEmail = false,
+    this.linkAcrossProvidersByVerifiedEmail = false,
     this.codeLength = 6,
     this.codeLifetime = const Duration(minutes: 10),
     this.maxAttempts = 5,
@@ -263,6 +264,11 @@ final class DwAuthConfig {
   /// project deciding the remaining trade is worth the account its members
   /// would otherwise get twice.
   final bool linkByVerifiedEmail;
+
+  /// Also consider addresses verified by other providers on a first external
+  /// sign-in. Requires [linkByVerifiedEmail]. Ambiguous ownership or an
+  /// existing different subject of this provider refuses the new identity.
+  final bool linkAcrossProvidersByVerifiedEmail;
 
   /// Who may delete an account — required, because either default was wrong
   /// for someone. The framework used to answer `DwDeleteMyAccount` for every

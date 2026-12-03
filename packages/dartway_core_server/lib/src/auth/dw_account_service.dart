@@ -979,8 +979,16 @@ Future<DwEnsuredAccount> dwEnsureExternalAccount(
       params: {'provider': provider, 'subject': subject},
     ))
       row.get<int>('account_id'),
-    if (normalizedEmail != null)
+    if (normalizedEmail != null) ...{
       ?await dwAccountOf(db, DwIdentifierKind.email, normalizedEmail),
+      if (auth.linkAcrossProvidersByVerifiedEmail)
+        for (final row in await db.query(
+          'SELECT DISTINCT account_id FROM dw_identity '
+          'WHERE provider_email = @email AND verified_at IS NOT NULL',
+          params: {'email': normalizedEmail},
+        ))
+          row.get<int>('account_id'),
+    },
   };
   final accounts = await resolve();
   await dwLockAccountIdentities(ctx, accounts);
@@ -1009,19 +1017,18 @@ Future<DwEnsuredAccount> dwEnsureExternalAccount(
   if (existing.isNotEmpty) {
     return (accountId: existing.single.get<int>('account_id'), created: false);
   }
-  final matched = normalizedEmail == null
-      ? null
-      : await dwAccountOf(db, DwIdentifierKind.email, normalizedEmail);
-  // Not when the account already has a different identity of this same
-  // provider: an account that has signed in with this provider once, under
-  // another subject, is exactly the shape a lapsed custom domain re-registered
-  // by someone else would take — their own, unrelated Google account, whose
-  // token happens to carry `email_verified: true` for an address the
-  // original account's owner no longer controls.
-  final linkTo =
-      matched == null || await _hasProviderIdentity(db, matched, provider)
-      ? null
-      : matched;
+  // No row matched the subject. The locked accounts now contain only
+  // e-mail candidates; picking among multiple owners would expose one of them.
+  if (actual.length > 1) {
+    ctx.refuse(DwAuthRefusal.identifierTaken, field: 'email');
+  }
+  final matched = actual.singleOrNull;
+  final differentSubject =
+      matched != null && await _hasProviderIdentity(db, matched, provider);
+  if (differentSubject && auth.linkAcrossProvidersByVerifiedEmail) {
+    ctx.refuse(DwAuthRefusal.identifierTaken, field: 'email');
+  }
+  final linkTo = differentSubject ? null : matched;
   if (linkTo != null) {
     await db.execute(
       'INSERT INTO dw_identity '

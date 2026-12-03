@@ -128,6 +128,94 @@ void main() {
           app.server(config, auth: app.auth(linkByVerifiedEmail: true)),
     );
 
+    test(
+      'simultaneous Apple and Google sign-ins share one verified mailbox',
+      () async {
+        final linked = await Harness.start(
+          app: TestApp(),
+          build: (app, config) => app.server(
+            config,
+            auth: app.auth(
+              linkByVerifiedEmail: true,
+              linkAcrossProvidersByVerifiedEmail: true,
+            ),
+          ),
+        );
+        try {
+          final accounts = linked.server.server.accounts;
+          final sessions = await Future.wait([
+            accounts.signInWithExternalIdentity(
+              provider: 'google',
+              subject: 'g1',
+              verifiedEmail: 'Inbox@Example.com',
+            ),
+            accounts.signInWithExternalIdentity(
+              provider: 'apple',
+              subject: 'a1',
+              verifiedEmail: 'inbox@example.com',
+            ),
+          ]);
+          expect(sessions.first.id, sessions.last.id);
+          expect(sessions.where((s) => s.isNewAccount), hasLength(1));
+          expect(
+            await accounts.listIdentities(sessions.first.id),
+            hasLength(2),
+          );
+          await expectLater(
+            accounts.signInWithExternalIdentity(
+              provider: 'apple',
+              subject: 'other-apple',
+              verifiedEmail: 'inbox@example.com',
+            ),
+            throwsA(
+              isA<DwRefusalException>().having(
+                (e) => e.refusal.code,
+                'code',
+                DwAuthRefusal.identifierTaken.code,
+              ),
+            ),
+          );
+          final other = await accounts.signInWithExternalIdentity(
+            provider: 'apple',
+            subject: 'unverified',
+          );
+          expect(other.id, isNot(sessions.first.id));
+          // Simulate two historical accounts that already claim this address.
+          await linked.db.execute(
+            'UPDATE dw_identity SET provider_email = @email WHERE account_id = @id',
+            params: {'email': 'inbox@example.com', 'id': other.id},
+          );
+          await expectLater(
+            accounts.signInWithExternalIdentity(
+              provider: 'google',
+              subject: 'new-google',
+              verifiedEmail: 'inbox@example.com',
+            ),
+            throwsA(
+              isA<DwRefusalException>().having(
+                (e) => e.refusal.code,
+                'code',
+                DwAuthRefusal.identifierTaken.code,
+              ),
+            ),
+          );
+          final known = await accounts.signInWithExternalIdentity(
+            provider: 'apple',
+            subject: 'a1',
+            verifiedEmail: 'inbox@example.com',
+          );
+          expect(known.id, sessions.first.id);
+          expect(await accounts.listIdentities(other.id), hasLength(1));
+          expect(
+            await accounts.listIdentities(sessions.first.id),
+            hasLength(2),
+          );
+        } finally {
+          await linked.stop();
+        }
+      },
+    );
+
     test('linkByVerifiedEmail on, the token\'s e-mail verified and matching an '
         'existing email identity: the provider identity joins that account, '
         'onIdentifierChanged fires (cause linked) and onExternalAccountCreated '
