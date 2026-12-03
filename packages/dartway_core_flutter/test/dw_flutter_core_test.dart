@@ -707,6 +707,57 @@ void main() {
     await dw.dispose();
   });
 
+  test(
+    'offline reports retain both launches and errors from a shared frame',
+    () async {
+      final world = World();
+      final store = _MemoryStore();
+      DwFlutterCore build(DwHttpTransport transport) => DwFlutterCore(
+        config: DwFlutterConfig(
+          appVersion: '1.0.0+1',
+          refusalText: (refusal) => refusal.code,
+          readLoadingBuilder: (_) => const SizedBox(),
+          readFailedBuilder: (_, _, _) => const SizedBox(),
+        ),
+        protocol: roomsProtocol,
+        baseUrl: world.server.baseUrl,
+        httpTransport: transport,
+        liveConnector: world.server.liveConnector,
+        plugins: [store],
+      );
+
+      final offline = DwMemoryHttpTransport((_) => throw Exception('offline'));
+      for (final run in ['a', 'b']) {
+        final core = build(offline);
+        core.errorContext.set('installId', 'c' * 32);
+        core.errorContext.set('runId', run * 32);
+        await core.init();
+        for (final provider in ['Google', 'Google', 'Apple']) {
+          core.handleError(
+            StateError(provider),
+            StackTrace.fromString('#0 app.dart:1'),
+          );
+        }
+        await core.dispose();
+      }
+      final sent = <Map>[];
+      final online = build(
+        DwMemoryHttpTransport((post) {
+          sent.add(jsonDecode(post.body) as Map);
+          return const DwHttpReply(status: 204, body: '');
+        }),
+      );
+      await online.init();
+      expect(sent.map((r) => (r['entries']['runId'], r['error'], r['count'])), [
+        ('a' * 32, 'Bad state: Google', 2),
+        ('a' * 32, 'Bad state: Apple', 1),
+        ('b' * 32, 'Bad state: Google', 2),
+        ('b' * 32, 'Bad state: Apple', 1),
+      ]);
+      await online.dispose();
+    },
+  );
+
   test('default error reporter persists and coalesces while offline', () async {
     final world = World();
     final store = _MemoryStore();
